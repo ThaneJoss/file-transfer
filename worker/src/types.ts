@@ -5,11 +5,10 @@ export type AppEnv = {
   Variables: {
     auth: {
       userId: string;
-      sessionId: string;
+      name: string;
       kind: "session";
     } | {
       userId: string;
-      sessionId: string;
       kind: "guest";
       pickupCode: string;
       expiresAt: number;

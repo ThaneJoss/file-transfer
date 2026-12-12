@@ -78,12 +78,12 @@ export async function getAdminStats(env: Bindings, range: AdminRange) {
       .bind(range.from, range.to)
       .all(),
     env.DB.prepare(
-      `SELECT u.id AS user_id, u.name, u.email, e.service, e.unit,
+      `SELECT u.id AS user_id, u.name, e.service, e.unit,
               SUM(e.quantity) AS quantity, COUNT(*) AS events
        FROM usage_event e
        JOIN user u ON u.id = e.user_id
        WHERE e.created_at >= ? AND e.created_at < ?
-       GROUP BY u.id, u.name, u.email, e.service, e.unit
+       GROUP BY u.id, u.name, e.service, e.unit
        ORDER BY quantity DESC, u.name`,
     )
       .bind(range.from, range.to)
@@ -114,7 +114,7 @@ export async function getAdminStats(env: Bindings, range: AdminRange) {
 
 export async function getAdminUsers(env: Bindings) {
   const [users, quotas] = await Promise.all([
-    env.DB.prepare("SELECT id, name, email, created_at FROM user ORDER BY created_at DESC").all(),
+    env.DB.prepare("SELECT id, name, created_at FROM user ORDER BY created_at DESC").all(),
     env.DB.prepare(
       `SELECT user_id, service, unit, limit_value, updated_at
        FROM user_quota
@@ -175,7 +175,7 @@ const adminHtml = `<!doctype html>
     </section>
     <p id="status" role="status"></p>
     <section class="card"><h2>按类别</h2><div class="table"><table><thead><tr><th>类别</th><th>单位</th><th>用量</th><th>事件数</th></tr></thead><tbody id="category"></tbody></table></div></section>
-    <section class="card"><h2>按用户</h2><div class="table"><table><thead><tr><th>用户</th><th>邮箱</th><th>类别</th><th>用量</th><th>事件数</th></tr></thead><tbody id="users-stats"></tbody></table></div></section>
+    <section class="card"><h2>按用户</h2><div class="table"><table><thead><tr><th>用户</th><th>账户 ID</th><th>类别</th><th>用量</th><th>事件数</th></tr></thead><tbody id="users-stats"></tbody></table></div></section>
     <section class="card"><h2>按时间</h2><div class="table"><table><thead><tr><th>时间</th><th>类别</th><th>用量</th><th>事件数</th></tr></thead><tbody id="time"></tbody></table></div></section>
     <section class="card">
       <h2>调整用户额度</h2>
@@ -203,5 +203,5 @@ function setDefaults(){const now=new Date();el('to').value=localInput(now);el('f
 function row(values){return '<tr>'+values.map(value=>'<td>'+value+'</td>').join('')+'</tr>'}
 async function json(url,init){const response=await fetch(url,init);const body=await response.json();if(!response.ok)throw new Error(body.error||'HTTP '+response.status);return body}
 let userNames=new Map();
-async function load(){el('status').className='';el('status').textContent='读取中...';try{const params=new URLSearchParams({from:new Date(el('from').value).toISOString(),to:new Date(el('to').value).toISOString(),bucket:el('bucket').value});const [stats,directory]=await Promise.all([json('/admin/api/stats?'+params),json('/admin/api/users')]);userNames=new Map(directory.users.map(user=>[user.id,user.name||user.email]));el('category').innerHTML=stats.byCategory.map(item=>row([esc(services[item.service]?.[0]||item.service),esc(item.unit),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','']);el('users-stats').innerHTML=stats.byUser.map(item=>row([esc(item.name),esc(item.email),esc(services[item.service]?.[0]||item.service),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','','']);el('time').innerHTML=stats.byTime.map(item=>row([esc(item.bucket),esc(services[item.service]?.[0]||item.service),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','']);el('quota-user').innerHTML=directory.users.map(user=>'<option value="'+esc(user.id)+'">'+esc(user.name)+' · '+esc(user.email)+'</option>').join('');el('quota-service').innerHTML=Object.entries(services).map(([key,value])=>'<option value="'+key+'">'+value[0]+' ('+value[1]+')</option>').join('');el('quotas').innerHTML=directory.quotas.map(item=>row([esc(userNames.get(item.user_id)||item.user_id),esc(services[item.service]?.[0]||item.service),esc(item.unit),format(item.limit_value,item.unit),new Date(item.updated_at*1000).toLocaleString('zh-CN')])).join('')||row(['暂无额度','','','','']);el('status').textContent='已更新 '+new Date().toLocaleTimeString('zh-CN')}catch(error){el('status').className='error';el('status').textContent=error instanceof Error?error.message:String(error)}}
+async function load(){el('status').className='';el('status').textContent='读取中...';try{const params=new URLSearchParams({from:new Date(el('from').value).toISOString(),to:new Date(el('to').value).toISOString(),bucket:el('bucket').value});const [stats,directory]=await Promise.all([json('/admin/api/stats?'+params),json('/admin/api/users')]);userNames=new Map(directory.users.map(user=>[user.id,user.name||user.id]));el('category').innerHTML=stats.byCategory.map(item=>row([esc(services[item.service]?.[0]||item.service),esc(item.unit),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','']);el('users-stats').innerHTML=stats.byUser.map(item=>row([esc(item.name),esc(item.user_id),esc(services[item.service]?.[0]||item.service),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','','']);el('time').innerHTML=stats.byTime.map(item=>row([esc(item.bucket),esc(services[item.service]?.[0]||item.service),format(item.quantity,item.unit),Number(item.events).toLocaleString('zh-CN')])).join('')||row(['暂无数据','','','']);el('quota-user').innerHTML=directory.users.map(user=>'<option value="'+esc(user.id)+'">'+esc(user.name)+' · '+esc(user.id)+'</option>').join('');el('quota-service').innerHTML=Object.entries(services).map(([key,value])=>'<option value="'+key+'">'+value[0]+' ('+value[1]+')</option>').join('');el('quotas').innerHTML=directory.quotas.map(item=>row([esc(userNames.get(item.user_id)||item.user_id),esc(services[item.service]?.[0]||item.service),esc(item.unit),format(item.limit_value,item.unit),new Date(item.updated_at*1000).toLocaleString('zh-CN')])).join('')||row(['暂无额度','','','','']);el('status').textContent='已更新 '+new Date().toLocaleTimeString('zh-CN')}catch(error){el('status').className='error';el('status').textContent=error instanceof Error?error.message:String(error)}}
 el('quota-form').addEventListener('submit',async event=>{event.preventDefault();const userId=el('quota-user').value;const raw=el('quota-limit').value;try{await json('/admin/api/users/'+encodeURIComponent(userId)+'/quota',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({service:el('quota-service').value,limit:raw===''?null:Number(raw)})});await load()}catch(error){el('status').className='error';el('status').textContent=error instanceof Error?error.message:String(error)}});el('apply').addEventListener('click',load);el('refresh').addEventListener('click',load);setDefaults();load();`;

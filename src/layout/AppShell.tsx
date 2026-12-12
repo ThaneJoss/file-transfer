@@ -1,10 +1,11 @@
 import { Activity, LogIn, LogOut, UserRound } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Link, Outlet } from "react-router";
+import { Outlet, useLocation } from "react-router";
 
 import { ProductBrand } from "../component/ProductBrand";
 import { formatBytes } from "../lib/files/format";
+import { accountUrl, loginUrl } from "../lib/auth/client";
 import { useAuth } from "../lib/auth/AuthProvider";
 import type { UsageSnapshot } from "../lib/auth/AuthProvider";
 
@@ -13,6 +14,7 @@ export function AppShell({
 }: {
   children?: ReactNode;
 }) {
+  const { search } = useLocation();
   const { session, usage, signOut } = useAuth();
   const [accountError, setAccountError] = useState("");
 
@@ -37,24 +39,27 @@ export function AppShell({
         <div className="flex min-w-0 justify-end" data-testid="account-area">
           {session ? (
             <div className="account-cluster">
-              <Link
+              <a
                 className="account-summary"
-                to="/account"
-                aria-label="用户页面"
+                href={accountUrl}
+                aria-label="账户总览"
               >
                 <span className="account-avatar" aria-hidden="true">
                   <UserRound size={17} />
                 </span>
                 <span className="hidden min-w-0 sm:block">
                   <span className="block max-w-32 truncate text-xs font-semibold text-ink">
-                    {session.user.name || session.user.email}
+                    {session.user.name || "账户总览"}
                   </span>
-                  <HeaderUsageSummary usage={usage} />
+                  {usage && <HeaderUsageSummary usage={usage} />}
                 </span>
-              </Link>
+              </a>
               <button
                 className="account-action"
-                onClick={() => void signOut().catch((error) => setAccountError(error instanceof Error ? error.message : "退出登录失败。"))}
+                onClick={() => {
+                  setAccountError("");
+                  void signOut().catch(() => setAccountError("退出登录失败，请重试。"));
+                }}
                 aria-label="退出登录"
                 title={accountError || "退出登录"}
               >
@@ -63,10 +68,10 @@ export function AppShell({
               {accountError && <span className="sr-only" role="alert">{accountError}</span>}
             </div>
           ) : (
-            <Link className="header-login" to="/login">
+            <a className="header-login" href={loginUrl(search)}>
               <LogIn aria-hidden="true" size={17} />
               <span>登录</span>
-            </Link>
+            </a>
           )}
         </div>
       </header>

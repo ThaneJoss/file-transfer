@@ -22,7 +22,8 @@ export function FileTransferPage() {
   const sender = useFileSender();
   const { busy: senderBusy, cancel: cancelSender } = sender;
   const receiver = useFileReceiver({
-    allowGuest: !isPending && !session?.user,
+    sessionPending: isPending,
+    allowGuest: !session?.user,
     initialCode,
   });
 

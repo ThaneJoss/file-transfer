@@ -3,6 +3,7 @@ import { expect, test } from "./support/test";
 import {
   collectConsoleErrors,
   decodeConnectionCodePayload,
+  deferredSignal,
   expectNoConsoleErrors,
   installAppMocks,
   selectFile,
@@ -126,8 +127,18 @@ test.describe("unified file transfer", () => {
       pickupOffer: transferDescriptor(),
       downloadBody: "hello",
     });
+    const session = deferredSignal();
+    await page.route("/api/auth/get-session", async (route) => {
+      await session.promise;
+      return route.fulfill({ contentType: "application/json", body: "null" });
+    });
+    const firstPickup = page.waitForRequest((request) => new URL(request.url()).pathname.startsWith("/v1/pickups/"));
     await page.goto("/?code=12345678");
-
+    await expect(page.getByTestId("transfer-loading")).toBeVisible();
+    session.resolve();
+    expect(new URL((await firstPickup).url()).pathname).toBe("/v1/pickups/12345678/guest");
+    await expect(page.getByTestId("account-area").getByRole("link", { name: "登录" }))
+      .toHaveAttribute("href", "/api/auth/login?returnTo=%2F%3Fcode%3D12345678");
     await expect(page.getByText("访客接收已启用，无需注册账号。")).toBeVisible();
     await expect(page.getByTestId("receiver-code")).toHaveValue("12345678");
     await expect(page.getByTestId("receiver-file")).toContainText("hello.txt");

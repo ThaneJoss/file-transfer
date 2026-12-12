@@ -33,9 +33,11 @@ export type FileReceiverController = {
 };
 
 export function useFileReceiver({
+  sessionPending = false,
   allowGuest = false,
   initialCode = "",
 }: {
+  sessionPending?: boolean;
   allowGuest?: boolean;
   initialCode?: string;
 } = {}): FileReceiverController {
@@ -58,7 +60,7 @@ export function useFileReceiver({
   const busy = phase === "connecting" || phase === "receiving";
 
   useEffect(() => {
-    if (!/^\d{8}$/.test(code) || busy || preparedPickup) return;
+    if (sessionPending || !/^\d{8}$/.test(code) || busy || preparedPickup) return;
     const controller = new AbortController();
     setMetadataPending(true);
     setPreparedPickup(null);
@@ -85,7 +87,7 @@ export function useFileReceiver({
       if (!controller.signal.aborted) setMetadataPending(false);
     });
     return () => controller.abort(new DOMException("取件码已更改。", "AbortError"));
-  }, [allowGuest, busy, code, preparedPickup]);
+  }, [sessionPending, allowGuest, busy, code, preparedPickup]);
 
   const setCode = useCallback((value: string) => {
     lifecycle.cancel("取件码已更改。");

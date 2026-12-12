@@ -15,8 +15,8 @@ D1:          file-transfer-api-db
 
 ## 技术栈
 
-Hono + Better Auth 1.6.25 + `@better-auth/passkey` 1.6.25 + Cloudflare D1 +
-Durable Objects + Worker Secrets。鉴权只启用 Passkey，不提供 email/password 注册或登录。
+Hono、Cloudflare D1、Durable Objects、Worker Secrets 和服务绑定。
+注册、通行密钥和单点登录由 [login](https://github.com/ThaneJoss/login) 管理。
 
 ## Cloudflare 部署
 
@@ -58,7 +58,7 @@ PickupSession namespace 保留。网页、API 与管理页统一使用 `file.tha
 
 除前端静态资源外，服务端负责：
 
-1. Better Auth Passkey 注册、登录和 session 校验。
+1. 作为 OAuth 客户端接收回调和验证访问令牌。
 2. 托管 TURN、R2、SFU 长期密钥，向已登录发送方或绑定单个取件码的访客接收方提供短期、受限访问。
 3. 使用 Durable Object 保存 Direct/STUN/TURN/SFU/R2 的短期取件码信令，不保存文件内容。
 4. 将流量字节和 Durable 请求次数写入 `usage_event`，并提供用户额度与管理统计。
@@ -76,8 +76,10 @@ Worker 只代理文件传输需要的控制面接口，长期 App Token 不离�
 
 ## 运行时密钥
 
+`GUEST_TOKEN_SECRET` 独立用于访客取件令牌及限流标识，轮换后接收方需重新打开取件链接。以下命令用于首次配置。
+
 ```sh
-openssl rand -base64 32 | pnpm wrangler secret put BETTER_AUTH_SECRET --name file-transfer
+openssl rand -base64 32 | pnpm wrangler secret put GUEST_TOKEN_SECRET --name file-transfer
 pnpm wrangler secret put TURN_KEY_ID --name file-transfer
 pnpm wrangler secret put TURN_KEY_API_TOKEN --name file-transfer
 pnpm wrangler secret put R2_ACCOUNT_ID --name file-transfer
@@ -133,13 +135,10 @@ pnpm db:migrations:apply:remote
 pnpm db:migrations:list:remote
 ```
 
-Passkey 使用的 migration 是 `migrations/0003_passkey_auth.sql`，其中包含 Better
-Auth 的 `passkey` 表和一次性注册上下文表。`pnpm run deploy` 先构建应用，再应用所有待执行的远程
-D1 migration，最后发布整个 Worker，避免代码先于数据库结构上线。也可以在部署前单独执行：
-
-```sh
-pnpm db:migrations:apply:remote
-```
+保留历史 migration 和既有 `user` 主键，以维护用量、配额和对象归属。
+`0007_retire_local_auth.sql` 删除原认证表和会话，须在统一登录版本上线后执行。首次登录时按统一账户的
+`sub` 写入业务关联记录，已有记录只更新显示名。旧表必填的 email 列为新增记录使用
+`@oauth.invalid` 占位，不作为匹配依据，也不展示给用户。
 
 `migrations/0005_billing_quotas.sql` 将用量扩展为带单位的通用计费事件，并新增
 `user_quota`。`migrations/0006_guest_claim_rate_limit.sql` 新增访客取件兑换的按分钟限流表；
@@ -160,67 +159,31 @@ pnpm dev
 本地 `.dev.vars`：
 
 ```sh
-BETTER_AUTH_SECRET=<local-random-secret>
-BETTER_AUTH_URL=http://localhost:8787
+GUEST_TOKEN_SECRET=<local-random-secret>
 APP_ORIGIN=http://localhost:5173
 ```
 
 本地完整调用 TURN、R2、SFU API 时，还需要按 `.dev.vars.example` 配置相应的
-Cloudflare 凭证。纯 Passkey 注册和登录只需要上面的三个变量与本地 D1 migration。
+Cloudflare 凭证。生产登录站只接受预先登记的回调地址，本地使用 `pnpm test:worker:browser`
+启动独立的 Worker 和模拟登录服务。该测试验证浏览器 Cookie、OAuth 回调及退出，不需要生产密钥。
 
-## Passkey 与 WebAuthn
+## OAuth 与账户总览
 
-WebAuthn RP 必须是前端站点，不能是 API 域名：
+`wrangler.jsonc` 中的 `LOGIN` 绑定指向 `login` Worker。生产站点和 API 同源。
+前端登录只导航至 `/api/auth/login`。服务端生成随机 state 与 PKCE verifier，用短期、
+仅限本主机的安全 Cookie 保存，随后重定向至 `https://login.thanejoss.com/oauth/authorize`。
+客户端为 `file-transfer`，授权范围为 `profile`，回调地址为
+`https://file.thanejoss.com/api/auth/callback`，PKCE 方法为 `S256`。
+回跳仅允许首页和带八位取件码的首页。
 
-| 环境 | `APP_ORIGIN` / WebAuthn origin | RP ID |
-| --- | --- | --- |
-| 生产 | `https://file.thanejoss.com` | `file.thanejoss.com` |
-| 本地 | `http://localhost:5173` | `localhost` |
+回调校验 state，通过服务绑定换取授权并检查用户资料。访问令牌放在
+`__Host-file-access` Cookie 中，设置 `Secure`、`HttpOnly`、`SameSite=Lax` 和 `Path=/`。
+每次使用时通过 `/oauth/userinfo` 校验客户端和授权范围，退出时调用 `/oauth/revoke`。
+文件站不提供独立注册或账户页面。
 
-Worker 从 `APP_ORIGIN` 的 hostname 得到 RP ID。生产站点和 API 都位于
-`https://file.thanejoss.com`，Better Auth 路径仍为 `/api/auth/*`。
-原 Passkey 的 RP ID 没有变化，凭证继续有效；Cookie 主机切换后，现有浏览器会话可能需要
-重新登录一次。
-
-首次注册先获取服务端注册上下文：
-
-```http
-POST /v1/passkey/registration-context
-Content-Type: application/json
-
-{"name":"用户名称"}
-```
-
-成功响应为 `201`：
-
-```json
-{"context":"短期、签名且一次性使用的注册上下文"}
-```
-
-请求体只能包含 `name`，长度为 1 到 80 个字符。context 有效期 5 分钟，成功
-注册后立即失效。用户 ID 和 Better Auth 必需的内部占位 email 均由服务端生成；
-前端不能提交 email 或用户 ID。WebAuthn display name 和 `/v1/me` 中的主要显示字段
-均为用户提交的 `name`，不是内部 email。
-
-前端 Better Auth client 需要配置 `passkeyClient()`，调用契约为：
-
-```ts
-const { context } = await fetch(
-  "/v1/passkey/registration-context",
-  {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  },
-).then((response) => response.json());
-
-await authClient.passkey.addPasskey({ name, context });
-await authClient.signIn.passkey();
-```
-
-注册和登录成功后，服务端自动设置站点的 Better Auth session cookie；前端默认同源访问
-`/v1/*`，保留 `credentials: "include"` 以兼容显式 API 地址覆盖。
+[账户站](https://github.com/ThaneJoss/account) 通过 `GET /api/auth/usage` 获取当前用户用量。
+该接口只接受 `account` 客户端带 `usage:read` 权限的 Bearer 令牌，用户 ID 取自经验证的
+`sub`。文件站会话和请求参数都不能指定查询对象。
 
 ## 验证
 
@@ -238,9 +201,11 @@ curl https://file.thanejoss.com/health
 
 - `GET /`，前端页面
 - `GET /health`
-- `GET|POST /api/auth/*`
-- `POST /v1/passkey/registration-context`，公开，仅签发短期一次性注册上下文
-- `GET /v1/me`，需要 Better Auth session
+- `GET /api/auth/login` 和 `GET /api/auth/callback`，发起和完成统一登录
+- `GET /api/auth/get-session`，返回 `{user: {id, name}}` 或 `null`
+- `POST /api/auth/sign-out`，仅同源请求可退出
+- `GET /api/auth/usage`，供账户站读取当前用户用量
+- `GET /v1/me`，需要有效的文件站授权
 - `GET /v1/usage`，返回当前用户 UTC 当月六类用量与额度
 - `POST /v1/usage/transfers`，幂等记录五种方式已完成并校验的传输字节
 - `POST /v1/pickups`，创建 8 位取件码；可省略 `offer` 先进入准备状态
@@ -350,6 +315,7 @@ S3 签名实现必须同时发送 `sessionToken`。TURN 与 R2 的 `fileSizeByte
 WORKERS_CI=1 pnpm build
 pnpm check:worker
 pnpm test:worker
+pnpm test:worker:browser
 pnpm worker:types:check
 pnpm worker:dry-run
 ```

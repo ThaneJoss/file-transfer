@@ -16,7 +16,7 @@ function renderShell(initialPath = "/") {
       <AppShell>
         <Routes>
           <Route element={<h1>首页</h1>} path="/" />
-          <Route element={<h1>账户</h1>} path="/account" />
+          <Route element={<h1>其他页面</h1>} path="/another" />
         </Routes>
         <CurrentPath />
       </AppShell>
@@ -34,7 +34,7 @@ describe("AppShell navigation", () => {
 
   it("keeps the brand link routed to the home page", async () => {
     const user = userEvent.setup();
-    renderShell("/account");
+    renderShell("/another");
 
     await user.click(screen.getByLabelText("文件中转站首页"));
 

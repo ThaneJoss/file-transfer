@@ -1,7 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Separate from the mocked frontend suite: every auth request reaches local D1
-// and the bundled Worker, including the real WebAuthn verifier.
+// Exercise the bundled Worker, local D1 and a local OAuth provider fixture.
 export default defineConfig({
   testDir: "./tests/worker-browser",
   fullyParallel: false,

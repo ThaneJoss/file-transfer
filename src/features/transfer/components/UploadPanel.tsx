@@ -14,10 +14,10 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { DragEvent } from "react";
-import { Link } from "react-router";
 
 import { Panel } from "../../../component/Panel";
 import { PrimaryButton, SecondaryButton } from "../../../component/TransferControls";
+import { loginUrl } from "../../../lib/auth/client";
 import { copyText } from "../../../lib/browser/clipboard";
 import { formatBytes } from "../../../lib/files/format";
 import type { FileSenderController } from "../hooks/useFileSender";
@@ -33,7 +33,7 @@ export function UploadLoginRequired({ sessionError }: { sessionError: string }) 
         <span className="panel-kicker">Sender access</span>
         <h2 className="mt-2 text-2xl font-semibold text-ink">上传文件需要登录</h2>
         <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted">
-          使用 Passkey 保护上传额度。接收方无需账号，打开分享链接即可安全接收。
+          使用 ThaneJoss 账户登录后即可上传。接收方无需登录，打开分享链接即可接收。
         </p>
         {sessionError && (
           <p className="error-callout mt-4" role="alert">
@@ -41,12 +41,16 @@ export function UploadLoginRequired({ sessionError }: { sessionError: string }) 
           </p>
         )}
       </div>
-      <Link className="button-primary relative inline-flex min-h-11 items-center gap-2 px-6 text-sm font-semibold" to="/login" state={{ from: "/" }}>
+      <a
+        className="button-primary relative inline-flex min-h-11 items-center gap-2 px-6 text-sm font-semibold"
+        data-testid="transfer-login"
+        href={loginUrl()}
+      >
         <LogIn aria-hidden="true" size={17} />
-        使用 Passkey 登录
-      </Link>
-      <p className="relative text-xs font-normal text-subtle uppercase">
-        Passwordless · WebAuthn
+        使用通行密钥登录
+      </a>
+      <p className="relative text-xs font-normal text-subtle">
+        login.thanejoss.com
       </p>
     </Panel>
   );

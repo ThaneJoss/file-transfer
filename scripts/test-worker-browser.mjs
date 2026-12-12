@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const stateRoot = join(root, ".wrangler", "passkey-browser");
+const stateRoot = join(root, ".wrangler", "oauth-browser");
 mkdirSync(stateRoot, { recursive: true });
 const directory = mkdtempSync(join(stateRoot, "run-"));
 const configPath = join(directory, "wrangler.json");
+const loginConfigPath = join(directory, "login.json");
 const persistencePath = join(directory, "state");
 const assetsPath = join(directory, "dist");
 const origin = "http://localhost:8788";
@@ -24,15 +25,14 @@ const childEnv = {
 // This config is generated under .wrangler and contains no production resource
 // IDs. Both migration and serving commands explicitly select local execution.
 writeFileSync(configPath, JSON.stringify({
-  name: "file-transfer-passkey-browser",
+  name: "file-transfer-oauth-browser",
   main: join(root, "worker", "src", "index.ts"),
   compatibility_date: "2026-06-19",
   compatibility_flags: ["nodejs_compat"],
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   vars: {
-    BETTER_AUTH_URL: origin,
     APP_ORIGIN: origin,
-    BETTER_AUTH_SECRET: "local-browser-test-secret-at-least-32-characters",
+    GUEST_TOKEN_SECRET: "local-browser-test-secret-at-least-32-characters",
     TURN_KEY_ID: "local-test",
     TURN_KEY_API_TOKEN: "local-test",
     R2_ACCOUNT_ID: "local-test",
@@ -42,6 +42,7 @@ writeFileSync(configPath, JSON.stringify({
     SFU_APP_ID: "local-test",
     SFU_APP_TOKEN: "local-test",
   },
+  services: [{ binding: "LOGIN", service: "test-login" }],
   d1_databases: [{
     binding: "DB",
     database_name: "file-transfer-browser-test",
@@ -59,6 +60,12 @@ writeFileSync(configPath, JSON.stringify({
   },
 }, null, 2));
 
+writeFileSync(loginConfigPath, JSON.stringify({
+  name: "test-login",
+  main: join(root, "worker", "test", "browser-login.ts"),
+  compatibility_date: "2026-06-19",
+}, null, 2));
+
 function run(entrypoint, args) {
   const result = spawnSync(process.execPath, [entrypoint, ...args], {
     cwd: root,
@@ -70,7 +77,7 @@ function run(entrypoint, args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-console.log(`[passkey-browser] Isolated local state: ${directory}`);
+console.log(`[oauth-browser] Isolated local state: ${directory}`);
 run(vite, ["build", "--outDir", assetsPath]);
 run(wrangler, [
   "d1", "migrations", "apply", "file-transfer-browser-test",
@@ -78,7 +85,7 @@ run(wrangler, [
 ]);
 
 const server = spawn(process.execPath, [
-  wrangler, "dev", "--local", "--config", configPath,
+  wrangler, "dev", "--local", "--config", configPath, "--config", loginConfigPath,
   "--ip", "127.0.0.1", "--port", "8788", "--persist-to", persistencePath,
 ], { cwd: root, env: childEnv, stdio: "inherit", windowsHide: true });
 
