@@ -1,5 +1,15 @@
 # 部署迁移记录
 
+## 统一账户切换
+
+1. 先发布统一登录站和账户站，登记文件站 OAuth 回调。在文件站配置独立的 `GUEST_TOKEN_SECRET`，仅用于访客取件与限流。轮换后需要重新兑换访客取件令牌。
+2. 将使用 `LOGIN` 服务绑定的新文件站发布至生产，验证登录、账户总览、受保护的上传接口、访客接收和退出。
+3. 执行 `0007_retire_local_auth.sql`，清除文件站的认证信息和会话。此迁移不可逆，保留 `user`、`usage_event`、`user_quota`、访客限流数据、R2 和 Durable Object。确认 D1 外键无异常。此后回滚必须选择已使用统一登录的版本。
+
+本次切换应先部署应用再执行上述清理，避免先清除仍在线的认证表。首次切换请分别使用
+`pnpm build && pnpm exec wrangler deploy` 和 `pnpm db:migrations:apply:remote`。
+下方记录描述先前的文件站基础设施迁移。
+
 ## 2026-10-24：单 Worker、单域名部署
 
 本次配置将网页与 API 合并为一个 `file-transfer` Worker。前端默认请求同源 API，
@@ -41,10 +51,6 @@ Durable Object namespace。
 原 Cloudflare Access 管理员策略迁至主域名的 `/admin` 和 `/admin/*`，包含管理 API；
 站点其他页面与普通 API 保持公开访问。Worker 拒绝其他主机上的管理路径，避免绕过
 Access；本地开发仅在请求主机与 `APP_ORIGIN` 都为 localhost/loopback 时例外。
-
-Passkey RP ID 一直为 `file.thanejoss.com`，已有 Passkey 仍可使用。
-默认 API 改为同源后，会话 Cookie 的主机从 API 域名变成主站，已有浏览器会话可能需要
-重新登录一次。数据库中的用户与 Passkey 不因此迁移或重建。
 
 ### 开发、构建与发布
 

@@ -6,16 +6,6 @@ const workerRoot = fileURLToPath(new URL(".", import.meta.url));
 
 export default defineConfig({
   root: workerRoot,
-  resolve: {
-    alias: [
-      {
-        find: /^@simplewebauthn\/server$/u,
-        replacement: fileURLToPath(
-          new URL("./test/simplewebauthn-server.ts", import.meta.url),
-        ),
-      },
-    ],
-  },
   plugins: [
     cloudflareTest(async () => ({
       main: "./src/index.ts",
@@ -30,8 +20,7 @@ export default defineConfig({
           TEST_MIGRATIONS: await readD1Migrations(
             fileURLToPath(new URL("./migrations", import.meta.url)),
           ),
-          BETTER_AUTH_SECRET: "test-secret-with-at-least-thirty-two-characters",
-          BETTER_AUTH_URL: "https://file.thanejoss.com",
+          GUEST_TOKEN_SECRET: "test-secret-with-at-least-thirty-two-characters",
           APP_ORIGIN: "https://file.thanejoss.com",
           TURN_KEY_ID: "test",
           TURN_KEY_API_TOKEN: "test",

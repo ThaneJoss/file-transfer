@@ -1,85 +1,10 @@
-import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bindings } from "../src/types";
+import { bindings, registerUser, request } from "./support";
 import {
   getCurrentMonthlyUsagePeriod,
   recordUsage,
   type UsageSummaryResponse,
 } from "../src/usage";
-
-const { default: app } = await import("../src/index");
-
-const apiOrigin = "https://file.thanejoss.com";
-const appOrigin = "https://file.thanejoss.com";
-const bindings = env as unknown as Bindings;
-
-type CookieJar = Map<string, string>;
-
-function updateCookies(response: Response, jar: CookieJar) {
-  for (const cookie of response.headers.getSetCookie()) {
-    const [pair] = cookie.split(";", 1);
-    const separator = pair.indexOf("=");
-    if (separator > 0) {
-      jar.set(pair.slice(0, separator), pair.slice(separator + 1));
-    }
-  }
-}
-
-async function request(path: string, init: RequestInit = {}, jar?: CookieJar) {
-  const headers = new Headers(init.headers);
-  headers.set("Origin", appOrigin);
-  if (jar?.size) {
-    headers.set(
-      "Cookie",
-      Array.from(jar, ([name, value]) => `${name}=${value}`).join("; "),
-    );
-  }
-  return app.fetch(new Request(`${apiOrigin}${path}`, { ...init, headers }), bindings);
-}
-
-async function registerUser(label: string) {
-  const name = `${label} ${crypto.randomUUID()}`;
-  const contextResponse = await request("/v1/passkey/registration-context", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  expect(contextResponse.status).toBe(201);
-  const { context } = await contextResponse.json<{ context: string }>();
-
-  const jar: CookieJar = new Map();
-  const optionsResponse = await request(
-    `/api/auth/passkey/generate-register-options?name=${encodeURIComponent(name)}&context=${encodeURIComponent(context)}`,
-    {},
-    jar,
-  );
-  expect(optionsResponse.status).toBe(200);
-  updateCookies(optionsResponse, jar);
-
-  const registrationResponse = await request(
-    "/api/auth/passkey/verify-registration",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        response: {
-          id: `usage-${crypto.randomUUID()}`,
-          response: { transports: ["internal"] },
-        },
-        name,
-      }),
-    },
-    jar,
-  );
-  expect(registrationResponse.status).toBe(200);
-  updateCookies(registrationResponse, jar);
-
-  const meResponse = await request("/v1/me", {}, jar);
-  expect(meResponse.status).toBe(200);
-  const me = await meResponse.json<{ user: { id: string } }>();
-
-  return { jar, userId: me.user.id };
-}
 
 function byService(response: UsageSummaryResponse) {
   return new Map(response.summary.map((item) => [item.service, item]));
@@ -142,31 +67,31 @@ describe("usage API", () => {
     const insideMonth = new Date();
 
     await recordUsage(bindings, {
-      userId: owner.userId,
+      userId: owner.user.id,
       service: "turn",
       quantity: 100,
       createdAt: period.start,
     });
     await recordUsage(bindings, {
-      userId: owner.userId,
+      userId: owner.user.id,
       service: "sfu",
       quantity: 200,
       createdAt: insideMonth,
     });
     await recordUsage(bindings, {
-      userId: owner.userId,
+      userId: owner.user.id,
       service: "r2",
       quantity: 300,
       createdAt: insideMonth,
     });
     await recordUsage(bindings, {
-      userId: owner.userId,
+      userId: owner.user.id,
       service: "r2",
       quantity: 999,
       createdAt: beforeMonthStart,
     });
     await recordUsage(bindings, {
-      userId: other.userId,
+      userId: other.user.id,
       service: "turn",
       quantity: 500,
       createdAt: insideMonth,

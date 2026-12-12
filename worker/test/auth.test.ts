@@ -1,199 +1,105 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { resolveWebAuthnRelyingParty } from "../src/auth";
-import type { Bindings } from "../src/types";
-import { registrationContextTtlMs, resolveRegistrationContext } from "../src/passkey-registration";
+import { bindings, issueToken, registerUser, request, startLogin, updateCookies } from "./support";
 
-const { default: app } = await import("../src/index");
-
-const apiOrigin = "https://file.thanejoss.com";
-const appOrigin = "https://file.thanejoss.com";
-
-type CookieJar = Map<string, string>;
-
-function updateCookies(response: Response, jar: CookieJar) {
-  for (const cookie of response.headers.getSetCookie()) {
-    const [pair] = cookie.split(";", 1);
-    const separator = pair.indexOf("=");
-    if (separator > 0) {
-      jar.set(pair.slice(0, separator), pair.slice(separator + 1));
-    }
-  }
-}
-
-async function request(path: string, init: RequestInit = {}, jar?: CookieJar) {
-  const headers = new Headers(init.headers);
-  headers.set("Origin", appOrigin);
-  if (jar?.size) {
-    headers.set(
-      "Cookie",
-      Array.from(jar, ([name, value]) => `${name}=${value}`).join("; "),
-    );
-  }
-  return app.fetch(
-    new Request(`${apiOrigin}${path}`, { ...init, headers }),
-    env as unknown as Bindings,
-  );
-}
-
-async function issueContext(name = "Alice") {
-  const response = await request("/v1/passkey/registration-context", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  expect(response.status).toBe(201);
-  return (await response.json<{ context: string }>()).context;
-}
-
-describe("passkey-only authentication", () => {
-  it("derives the RP ID from the frontend origin", () => {
-    expect(resolveWebAuthnRelyingParty("https://file.thanejoss.com")).toEqual({
-      origin: "https://file.thanejoss.com",
-      rpID: "file.thanejoss.com",
+describe("central OAuth login", () => {
+  it("exchanges the browser-bound code with S256 PKCE and only exposes the profile", async () => {
+    const { login, jar, authorize, profile, callback } = await startLogin("/?code=12345678");
+    expect(authorize.origin + authorize.pathname).toBe("https://login.thanejoss.com/oauth/authorize");
+    expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
+      client_id: "file-transfer",
+      response_type: "code",
+      redirect_uri: "https://file.thanejoss.com/api/auth/callback",
+      code_challenge_method: "S256",
+      scope: "profile",
     });
-    expect(resolveWebAuthnRelyingParty("http://localhost:5173")).toEqual({
-      origin: "http://localhost:5173",
-      rpID: "localhost",
-    });
-  });
+    expect(authorize.searchParams.get("state")).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+    expect(authorize.searchParams.get("code_challenge")).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+    expect(authorize.searchParams.has("code_verifier")).toBe(false);
+    expect(login.headers.get("Cache-Control")).toBe("no-store");
+    expect(login.headers.get("Set-Cookie")).toContain("Max-Age=600");
 
-  it("validates registration-context input", async () => {
-    for (const body of [{}, { name: "" }, { name: "Alice", email: "a@example.com" }, { name: 7 }]) {
-      const response = await request("/v1/passkey/registration-context", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      expect(response.status).toBe(400);
+    const result = await request(callback, {}, jar);
+    expect(result.status).toBe(303);
+    expect(result.headers.get("Location")).toBe("/?code=12345678");
+    for (const cookie of [...login.headers.getSetCookie(), ...result.headers.getSetCookie()]) {
+      expect(cookie.startsWith("__Host-")).toBe(true);
+      for (const flag of ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"]) expect(cookie).toContain(flag);
+      expect(cookie).not.toContain("Domain=");
     }
-
-    const disallowedOrigin = await app.fetch(
-      new Request(`${apiOrigin}/v1/passkey/registration-context`, {
-        method: "POST",
-        headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Alice" }),
-      }),
-      env as unknown as Bindings,
-    );
-    expect(disallowedOrigin.status).toBe(403);
+    expect((await request(callback, {}, jar)).status).toBe(400);
+    updateCookies(result, jar);
+    expect(jar.has("__Host-file-oauth")).toBe(false);
+    expect(jar.has("__Host-file-access")).toBe(true);
+    const session = await request("/api/auth/get-session", {}, jar);
+    expect(await session.json()).toEqual({ user: { id: profile.sub, name: profile.name } });
+    expect((await request(callback, {}, jar)).status).toBe(400);
+    const retired = await bindings.DB.prepare(
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('session', 'account', 'passkey', 'passkey_registration_context', 'verification')",
+    ).all();
+    expect(retired.results).toEqual([]);
   });
 
-  it("rejects tampered and expired registration contexts", async () => {
-    const context = await issueContext("Context Security");
-    const tokenParts = context.split(".");
-    tokenParts[2] = `${tokenParts[2][0] === "A" ? "B" : "A"}${tokenParts[2].slice(1)}`;
-    const tampered = tokenParts.join(".");
-    const tamperedResponse = await request(
-      `/api/auth/passkey/generate-register-options?context=${encodeURIComponent(tampered)}`,
-    );
-    expect(tamperedResponse.status).toBe(400);
-
-    await expect(
-      resolveRegistrationContext(
-        (env as unknown as Bindings).DB,
-        (env as unknown as Bindings).BETTER_AUTH_SECRET,
-        context,
-        Date.now() + registrationContextTtlMs + 1,
-      ),
-    ).rejects.toThrow("Invalid, expired, or already used registration context");
+  it("rejects missing, swapped, tampered or ambiguous transactions and invalid clients", async () => {
+    const { jar, callback } = await startLogin();
+    const other = await startLogin();
+    expect((await request(callback)).status).toBe(400);
+    expect((await request(callback, {}, other.jar)).status).toBe(400);
+    expect((await request(callback + "&state=other", {}, jar)).status).toBe(400);
+    expect((await request(callback + "&iss=https://other.example", {}, jar)).status).toBe(400);
+    const parts = decodeURIComponent(jar.get("__Host-file-oauth")!).split(".");
+    parts[1] = "A".repeat(43);
+    jar.set("__Host-file-oauth", encodeURIComponent(parts.join(".")));
+    expect((await request(callback, {}, jar)).status).toBe(400);
+    const wrongClient = await startLogin("/", { client_id: "account" });
+    expect((await request(wrongClient.callback, {}, wrongClient.jar)).status).toBe(400);
   });
 
-  it("registers and signs in with a passkey, creates sessions, and prevents context replay", async () => {
-    const context = await issueContext("Alice Passkey");
-    const registrationCookies: CookieJar = new Map();
-
-    const optionsResponse = await request(
-      `/api/auth/passkey/generate-register-options?name=${encodeURIComponent("Alice Passkey")}&context=${encodeURIComponent(context)}`,
-      {},
-      registrationCookies,
-    );
-    expect(optionsResponse.status).toBe(200);
-    const options = await optionsResponse.json<{ rp: { id: string }; user: { displayName: string } }>();
-    expect(options.rp.id).toBe("file.thanejoss.com");
-    expect(options.user.displayName).toBe("Alice Passkey");
-    updateCookies(optionsResponse, registrationCookies);
-
-    const registrationResponse = await request(
-      "/api/auth/passkey/verify-registration",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          response: { id: "credential-id", response: { transports: ["internal"] } },
-          name: "Alice Passkey",
-        }),
-      },
-      registrationCookies,
-    );
-    expect(registrationResponse.status).toBe(200);
-    updateCookies(registrationResponse, registrationCookies);
-    expect(Array.from(registrationCookies.keys()).some((name) => name.includes("session_token"))).toBe(true);
-
-    const meAfterRegistration = await request("/v1/me", {}, registrationCookies);
-    expect(meAfterRegistration.status).toBe(200);
-    const registeredSession = await meAfterRegistration.json<{ user: { name: string; email: string } }>();
-    expect(registeredSession.user.name).toBe("Alice Passkey");
-    expect(registeredSession.user.name).not.toBe(registeredSession.user.email);
-
-    const replayResponse = await request(
-      `/api/auth/passkey/generate-register-options?context=${encodeURIComponent(context)}`,
-    );
-    expect(replayResponse.status).toBe(400);
-
-    const loginCookies: CookieJar = new Map();
-    const authenticationOptions = await request(
-      "/api/auth/passkey/generate-authenticate-options",
-      {},
-      loginCookies,
-    );
-    expect(authenticationOptions.status).toBe(200);
-    updateCookies(authenticationOptions, loginCookies);
-
-    const loginResponse = await request(
-      "/api/auth/passkey/verify-authentication",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          response: {
-            id: "credential-id",
-            rawId: "credential-id",
-            response: {
-              clientDataJSON: "test",
-              authenticatorData: "test",
-              signature: "test",
-              userHandle: null,
-            },
-            type: "public-key",
-          },
-        }),
-      },
-      loginCookies,
-    );
-    expect(loginResponse.status).toBe(200);
-    updateCookies(loginResponse, loginCookies);
-    expect(Array.from(loginCookies.keys()).some((name) => name.includes("session_token"))).toBe(true);
-    expect((await request("/v1/me", {}, loginCookies)).status).toBe(200);
+  it("keeps redirects on the transfer page and preserves old subject and quota records", async () => {
+    const existing = await registerUser("Existing");
+    await bindings.DB.prepare("INSERT INTO user_quota VALUES (?, 'turn', 'bytes', 123, 0)").bind(existing.user.id).run();
+    for (const target of ["//other.example", "/admin", "https://other.example/", "/?code=12345678&next=bad"]) {
+      const { jar, callback } = await startLogin(target, { sub: existing.user.id, name: "Renamed" });
+      const result = await request(callback, {}, jar);
+      expect(result.status).toBe(303);
+      expect(result.headers.get("Location")).toBe("/");
+    }
+    expect(await bindings.DB.prepare("SELECT name FROM user WHERE id = ?").bind(existing.user.id).first("name")).toBe("Renamed");
+    expect(await bindings.DB.prepare("SELECT limit_value FROM user_quota WHERE user_id = ?").bind(existing.user.id).first("limit_value")).toBe(123);
   });
 
-  it("does not expose email/password auth and keeps protected v1 routes private", async () => {
-    const unauthenticated = await request("/v1/me");
-    expect(unauthenticated.status).toBe(401);
+  it("requires same-origin logout and rechecks revocation even if a cookie was retained", async () => {
+    const { jar } = await registerUser("Logout");
+    const rejected = await request("/api/auth/sign-out", { method: "POST", headers: { Origin: "https://other.example" } }, jar);
+    expect(rejected.status).toBe(403);
+    expect((await request("/v1/me", {}, jar)).status).toBe(200);
+    const logout = await request("/api/auth/sign-out", { method: "POST" }, jar);
+    expect(logout.status).toBe(200);
+    expect((await request("/v1/me", {}, jar)).status).toBe(401);
+    expect(await (await request("/api/auth/get-session", {}, jar)).json()).toBeNull();
+    updateCookies(logout, jar);
+    expect(jar.size).toBe(0);
+  });
 
-    for (const path of ["/api/auth/sign-up/email", "/api/auth/sign-in/email"]) {
-      const response = await request(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: "Password User",
-          email: "password@example.com",
-          password: "password123",
-        }),
-      });
-      expect(response.status).toBe(400);
-      const error = await response.json<{ code: string }>();
-      expect(error.code).toMatch(/^EMAIL_PASSWORD(?:_SIGN_UP)?_DISABLED$/u);
+  it("only allows usage:read tokens from the account client to read that subject's summary", async () => {
+    const { jar, user } = await registerUser("Usage");
+    await bindings.DB.prepare("INSERT INTO user_quota VALUES (?, 'turn', 'bytes', 123, 0)").bind(user.id).run();
+    const profile = { sub: user.id, name: user.name, client_id: "account", scope: "profile usage:read" };
+    const usage = (token: string) => request("/api/auth/usage?user_id=other", { headers: { Authorization: "Bearer " + token } });
+    expect((await request("/api/auth/usage", {}, jar)).status).toBe(401);
+    expect((await usage(issueToken({ ...profile, scope: "profile" }))).status).toBe(401);
+    expect((await usage(issueToken({ ...profile, client_id: "file-transfer" }))).status).toBe(401);
+    const token = issueToken(profile);
+    const result = await usage(token);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ summary: expect.arrayContaining([expect.objectContaining({ service: "turn", quota: 123 })]) });
+    expect((await request("/v1/me", {}, new Map([["__Host-file-access", token]]))).status).toBe(401);
+  });
+
+  it("keeps authentication routes off preview and unrelated hostnames", async () => {
+    for (const origin of ["https://file-transfer.thanejoss.workers.dev", "https://other.example"]) {
+      for (const path of ["/api/auth/login", "/api/auth/callback", "/api/auth/get-session"]) {
+        expect((await request(path, {}, undefined, origin)).status).toBe(404);
+      }
     }
   });
 });

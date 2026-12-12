@@ -18,12 +18,11 @@
     "enabled": true
   },
   "vars": {
-    "BETTER_AUTH_URL": "https://file.thanejoss.com",
     "APP_ORIGIN": "https://file.thanejoss.com"
   },
   "secrets": {
     "required": [
-      "BETTER_AUTH_SECRET",
+      "GUEST_TOKEN_SECRET",
       "TURN_KEY_ID",
       "TURN_KEY_API_TOKEN",
       "R2_ACCOUNT_ID",
@@ -34,6 +33,9 @@
       "SFU_APP_TOKEN"
     ]
   },
+  "services": [
+    { "binding": "LOGIN", "service": "login" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

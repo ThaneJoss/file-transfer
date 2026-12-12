@@ -4,69 +4,7 @@ export const apiBaseUrl = (process.env.VITE_API_BASE_URL || "http://127.0.0.1:51
 export const r2Origin = "https://example-account.r2.cloudflarestorage.com";
 
 export function testAuthSession() {
-  return {
-    session: {
-      id: "session-test",
-      userId: "user-test",
-      token: "cookie-session-token",
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    user: {
-      id: "user-test",
-      name: "测试用户",
-      email: "user@example.com",
-      emailVerified: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  };
-}
-
-export async function installWebAuthnMocks(page: Page) {
-  await page.addInitScript(() => {
-    const encoder = new TextEncoder();
-    const bytes = (value: string) => encoder.encode(value).buffer;
-
-    class MockPublicKeyCredential {}
-    Object.defineProperty(MockPublicKeyCredential, "isConditionalMediationAvailable", { value: async () => false });
-    Object.defineProperty(MockPublicKeyCredential, "isUserVerifyingPlatformAuthenticatorAvailable", { value: async () => true });
-    Object.defineProperty(window, "PublicKeyCredential", { configurable: true, value: MockPublicKeyCredential });
-    Object.defineProperty(navigator, "credentials", {
-      configurable: true,
-      value: {
-        create: async () => ({
-          id: "mock-passkey-id",
-          rawId: bytes("mock-passkey-raw-id"),
-          type: "public-key",
-          authenticatorAttachment: "platform",
-          response: {
-            attestationObject: bytes("mock-attestation"),
-            clientDataJSON: bytes("mock-client-data"),
-            getTransports: () => ["internal"],
-            getPublicKeyAlgorithm: () => -7,
-            getPublicKey: () => bytes("mock-public-key"),
-            getAuthenticatorData: () => bytes("mock-authenticator-data"),
-          },
-          getClientExtensionResults: () => ({}),
-        }),
-        get: async () => ({
-          id: "mock-passkey-id",
-          rawId: bytes("mock-passkey-raw-id"),
-          type: "public-key",
-          authenticatorAttachment: "platform",
-          response: {
-            authenticatorData: bytes("mock-authenticator-data"),
-            clientDataJSON: bytes("mock-client-data"),
-            signature: bytes("mock-signature"),
-            userHandle: bytes("user-test"),
-          },
-          getClientExtensionResults: () => ({}),
-        }),
-      },
-    });
-  });
+  return { user: { id: "user-test", name: "测试用户" } };
 }
 
 export type AppMockOptions = {
@@ -133,15 +71,17 @@ export async function installAppMocks(page: Page, options: AppMockOptions = {}) 
     Object.defineProperty(window, "RTCPeerConnection", { configurable: true, value: UnavailablePeerConnection });
   }, options.disableRealtime ?? true);
 
-  await page.route(`${apiBaseUrl}/api/auth/get-session`, (route) =>
+  let signedIn = options.signedIn !== false;
+  await page.route("/api/auth/get-session", (route) =>
     route.fulfill({
       contentType: "application/json",
-      body: JSON.stringify(options.signedIn === false ? null : testAuthSession()),
+      body: JSON.stringify(signedIn ? testAuthSession() : null),
     }),
   );
-  await page.route(`${apiBaseUrl}/api/auth/sign-out`, (route) =>
-    route.fulfill({ contentType: "application/json", body: JSON.stringify({ success: true }) }),
-  );
+  await page.route("/api/auth/sign-out", (route) => {
+    signedIn = false;
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ success: true }) });
+  });
   await page.route(`${apiBaseUrl}/v1/usage`, (route) =>
     route.fulfill({
       contentType: "application/json",
@@ -460,7 +400,7 @@ export async function installRealRtcTransferMocks(context: BrowserContext) {
   };
 }
 
-function deferredSignal() {
+export function deferredSignal() {
   let resolve: () => void = () => undefined;
   const promise = new Promise<void>((next) => { resolve = next; });
   return { promise, resolve };

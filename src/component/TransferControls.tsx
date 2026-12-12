@@ -1,42 +1,5 @@
 import type { ReactNode } from "react";
 
-export function TextInput({
-  label,
-  value,
-  onChange,
-  placeholder,
-  type = "text",
-  min,
-  max,
-  autoComplete,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  type?: "text" | "email" | "password" | "number";
-  min?: number;
-  max?: number;
-  autoComplete?: string;
-}) {
-  return (
-    <label className="grid min-w-0 gap-2">
-      <span className="min-w-0 truncate text-xs font-semibold text-muted uppercase" title={label}>{label}</span>
-      <input
-        className="form-input h-12 min-w-0 px-4 text-[14px] font-semibold"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        type={type}
-        min={min}
-        max={max}
-        autoComplete={autoComplete}
-        spellCheck={false}
-      />
-    </label>
-  );
-}
-
 export function PrimaryButton({
   children,
   onClick,
@@ -82,28 +45,5 @@ export function SecondaryButton({
     >
       {children}
     </button>
-  );
-}
-
-export function StatusMessage({
-  message,
-  tone,
-}: {
-  message: string;
-  tone: "error" | "info";
-}) {
-  return (
-    <p
-      aria-live={tone === "error" ? "assertive" : "polite"}
-      className={`flex min-h-11 min-w-0 items-center overflow-hidden rounded-xl border px-4 py-2 text-[13px] font-normal leading-6 ${
-        tone === "error"
-          ? "border-danger/25 bg-danger/10 text-danger"
-          : "border-primary/20 bg-primary/10 text-primary-strong"
-      }`}
-      role={tone === "error" ? "alert" : "status"}
-      title={message}
-    >
-      <span className="block min-w-0 break-words">{message}</span>
-    </p>
   );
 }

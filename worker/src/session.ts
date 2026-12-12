@@ -1,31 +1,14 @@
 import type { MiddlewareHandler } from "hono";
-import { createAuth } from "./auth";
+import { readSession } from "./auth";
 import { verifyPickupGuestToken } from "./guest";
 import type { AppEnv } from "./types";
 
-export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const authSession = await createAuth(c.env).api.getSession({
-    headers: c.req.raw.headers,
-  });
-
-  if (!authSession) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  c.set("auth", {
-    userId: authSession.user.id,
-    sessionId: authSession.session.id,
-    kind: "session",
-  });
-  await next();
-};
-
 export const requireSessionOrPickupGuest: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const authSession = await createAuth(c.env).api.getSession({ headers: c.req.raw.headers });
+  const authSession = await readSession(c);
   if (authSession) {
     c.set("auth", {
-      userId: authSession.user.id,
-      sessionId: authSession.session.id,
+      userId: authSession.id,
+      name: authSession.name,
       kind: "session",
     });
     await next();
@@ -33,13 +16,12 @@ export const requireSessionOrPickupGuest: MiddlewareHandler<AppEnv> = async (c, 
   }
 
   const token = c.req.header("x-pickup-guest-token")?.trim();
-  const guest = token ? await verifyPickupGuestToken(c.env.BETTER_AUTH_SECRET, token) : null;
+  const guest = token ? await verifyPickupGuestToken(c.env.GUEST_TOKEN_SECRET, token) : null;
   if (!guest || !guestRequestAllowed(c.req.path, c.req.method, guest.pickupCode)) {
     return c.json({ error: "Unauthorized" }, 401);
   }
   c.set("auth", {
     userId: guest.actorId,
-    sessionId: guest.actorId,
     kind: "guest",
     pickupCode: guest.pickupCode,
     expiresAt: guest.expiresAt,

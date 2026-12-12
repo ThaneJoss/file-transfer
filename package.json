@@ -42,11 +42,8 @@
     "deploy": "pnpm build && pnpm db:migrations:apply:remote && wrangler deploy"
   },
   "dependencies": {
-    "@better-auth/drizzle-adapter": "^1.7.18",
-    "@better-auth/passkey": "1.7.18",
     "@noble/hashes": "2.2.0",
     "aws4fetch": "^1.0.20",
-    "better-auth": "^1.7.18",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.13.13",
     "jose": "^6.2.4",

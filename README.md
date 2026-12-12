@@ -4,7 +4,7 @@
 
 ## 当前流程
 
-1. 发送方使用 Passkey 登录，选择文件以及智能或极速模式。
+1. 发送方前往 [ThaneJoss 统一登录](https://login.thanejoss.com) 使用通行密钥登录，选择文件以及智能或极速模式。
 2. 页面先在 Pickup Durable Object 中预留 8 位取件码并立即显示，文件哈希与五条线路在后台并行准备。
 3. 发布 `file-transfer-v3` 协议；分享 URL 只包含 `?code=` 取件码，接收方也可以直接输入 8 位取件码。
 4. 接收方打开带 `?code=` 的分享链接。未登录用户会用一个只绑定该取件码、随取件码过期的访客令牌读取 Offer、提交 Answer 和确认胜者，不能创建取件码或获取 R2 上传凭据。
@@ -13,6 +13,10 @@
 7. 只有大小和明文 SHA-256 都通过校验的结果会成为胜者。页面显示每条线路状态及一个不包含文件名、取件码或信令内容的故障编号。
 
 旧 `file-transfer-v2` R2 取件码仍可接收。
+
+## 统一账户
+
+点击“使用通行密钥登录”会打开 [登录站](https://login.thanejoss.com)，通过 OAuth 授权码和 PKCE 完成验证后返回文件中转站。已登录用户点击右上角账户即可前往 [账户总览](https://account.thanejoss.com/) 查看用量和额度。
 
 ## 大文件、恢复与取消
 
@@ -29,7 +33,7 @@
   D1 migration、Durable Object 和测试；根目录 `wrangler.jsonc` 是部署配置。
 - `src/styles.css`：Tailwind CSS 4 设计令牌、与 webapps 一致的浅色视觉系统、响应式规则和
   `prefers-reduced-motion` 降级策略。
-- `src/component/ProductBrand.tsx`：首页、登录页与账户页复用的品牌标识。
+- `src/component/ProductBrand.tsx`：文件中转站品牌标识。
 - `src/features/transfer/FileTransferPage.tsx`：只负责上传/下载方向、登录状态和
   sender / receiver controller 的页面编排。
 - `src/features/transfer/components/`：Hero、上传面板、下载面板、取件码单据、线路遥测、
@@ -87,6 +91,7 @@ pnpm test:e2e
 pnpm build
 pnpm check:worker
 pnpm test:worker
+pnpm test:worker:browser
 WORKERS_CI=1 pnpm build
 pnpm worker:types:check
 pnpm worker:dry-run
@@ -107,8 +112,7 @@ Worker 专项脚本执行类型检查、集成测试、绑定类型同步检查�
 Playwright 通过共享 fixture 拒绝未 mock 的外部 HTTP 请求并禁用 Service Worker，
 防止测试误访问线上 API；原生 WebRTC 场景仅使用本机直连，不访问外部 STUN / TURN。
 
-`tests/e2e/accessibility.spec.ts` 使用 axe 检查访客首页、登录态首页、Passkey 登录页和
-账户页，并在 390 px、768 px 与桌面布局上验证自动可检测的无障碍规则。视觉系统的所有
+`tests/e2e/accessibility.spec.ts` 使用 axe 检查访客首页、登录态首页，并在 390 px、768 px 与桌面布局上验证自动可检测的无障碍规则。视觉系统的所有
 动效都在用户启用“减少动态效果”时自动关闭。
 布局场景还覆盖 320 px 窄屏与键盘导航，并将 320 / 390 / 768 / 1440 px 上传、下载界面的
 截图附在本地 Playwright 报告中，供视觉复核。
@@ -118,7 +122,7 @@ GitHub Actions 通过跟随 `github-ci/main` 的通用 reusable CI，自动发�
 浏览器、axe、原生 RTC 和 Worker 专项验证保留为上述本地脚本，不由通用 auto 模式
 自动运行；涉及相关功能或依赖变动时，应单独执行并记录结果。
 
-生产构建会生成 Vite manifest 并执行 bundle budget：初始静态 JS 不超过 115 KiB gzip、最大单块不超过 95 KiB gzip、全部 JS 不超过 175 KiB gzip。首页、登录页、账户页、R2 签名器和哈希 Worker 分块加载；阈值可用对应的 `BUNDLE_MAX_*_KIB` 环境变量临时覆盖。
+生产构建会生成 Vite manifest 并执行 bundle budget：初始静态 JS 不超过 115 KiB gzip、最大单块不超过 95 KiB gzip、全部 JS 不超过 175 KiB gzip。首页、R2 签名器和哈希 Worker 分块加载；阈值可用对应的 `BUNDLE_MAX_*_KIB` 环境变量临时覆盖。
 
 ## GitHub 自动部署到 Cloudflare
 
@@ -167,10 +171,11 @@ Durable Object namespace，D1 与 R2 沿用原资源。网页与 API 仅使用
 管理页位于 `https://file.thanejoss.com/admin/`，沿用原 Cloudflare Access 管理员策略；
 该策略覆盖 `/admin` 和 `/admin/*`，其他主机的管理路径返回 404。
 
-Passkey 的 RP ID 仍为 `file.thanejoss.com`，已有 Passkey 可继续使用。
-浏览器会话 Cookie 从旧 API 主机改为站点主机后，现有用户可能需要重新登录一次。
-完整 Passkey 登录与传输使用生产域名或本地开发环境；生产 Origin 允许列表不为
-其他测试域名放宽。
+生产配置通过 `LOGIN` 服务绑定连接 [login Worker](https://github.com/ThaneJoss/login)。
+登录站需提前注册客户端 `file-transfer` 及精确回调
+`https://file.thanejoss.com/api/auth/callback`。账户站通过专用只读权限获取用量。
+本地 OAuth 客户端回归可运行 `pnpm test:worker:browser`，它会启动文件站和隔离的登录服务替身，
+不会访问线上账户。详见 [Worker 文档](worker/README.md)。
 
 `ThaneJoss/file-transfer` 是唯一维护仓库；旧 API GitHub 仓库仅保留历史。
 资源、平台设置和回滚说明见 [迁移记录](docs/deployment-migration.md)。

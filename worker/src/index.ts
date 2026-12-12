@@ -9,16 +9,15 @@ import {
   parseAdminRange,
   setAdminQuota,
 } from "./admin";
-import { createAuth } from "./auth";
+import { auth } from "./auth";
 import { consumeGuestClaimRateLimit, issuePickupGuestToken } from "./guest";
-import { createRegistrationContext, normalizeRegistrationName } from "./passkey-registration";
 import { createPickup, isPickupRoute, isPickupVariant, pickupCodePattern } from "./pickups";
 import { isOwnedR2ObjectKey, issueR2Credentials } from "./services/r2";
 import { matchSfuRoute, parseSfuRemoteSessionIds, proxySfuRequest } from "./services/sfu";
 import type { SfuAccessResult } from "./durable/pickup-session";
 import { issueTurnCredentials } from "./services/turn";
 import { requireSessionOrPickupGuest } from "./session";
-import type { AppEnv, Bindings } from "./types";
+import type { AppEnv } from "./types";
 import { getUsageSummary, recordUsage } from "./usage";
 
 export { PickupSession } from "./durable/pickup-session";
@@ -65,16 +64,6 @@ app.use("*", async (c, next) => {
   }
   await next();
 });
-
-function allowedOrigins(env: Bindings) {
-  return [
-    env.BETTER_AUTH_URL,
-    env.APP_ORIGIN,
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:8787",
-  ].filter((origin): origin is string => Boolean(origin));
-}
 
 function integerInRange(value: unknown, fallback: number, min: number, max: number) {
   if (value === undefined) {
@@ -156,7 +145,7 @@ app.use(
         return undefined;
       }
 
-      return allowedOrigins(c.env).includes(origin) ? origin : undefined;
+      return origin === c.env.APP_ORIGIN ? origin : undefined;
     },
     allowHeaders: ["Content-Type", "Authorization", "X-Pickup-Guest-Token", "X-Pickup-Code"],
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
@@ -170,7 +159,7 @@ app.get("/", (c) => {
   return c.json({
     name: "file-transfer-api",
     status: "ok",
-    auth: "/api/auth",
+    auth: "/api/auth/login",
     admin: "/admin/",
     health: "/health",
   });
@@ -185,9 +174,7 @@ app.get("/health", async (c) => {
   });
 });
 
-app.on(["GET", "POST"], "/api/auth/*", (c) => {
-  return createAuth(c.env).handler(c.req.raw);
-});
+app.route("/api/auth", auth);
 
 app.get("/admin", (c) => c.redirect("/admin/"));
 app.get("/admin/", () => adminHtmlResponse());
@@ -217,30 +204,10 @@ app.put("/admin/api/users/:userId/quota", async (c) => {
 
 app.use("/v1/*", async (c, next) => {
   const origin = c.req.header("origin");
-  if (origin && !allowedOrigins(c.env).includes(origin)) {
+  if (origin && origin !== c.env.APP_ORIGIN) {
     return c.json({ error: "Origin not allowed" }, 403);
   }
   await next();
-});
-
-app.post("/v1/passkey/registration-context", async (c) => {
-  const parsed = await readJsonObject(c);
-  if ("error" in parsed) {
-    return parsed.error;
-  }
-  if (Object.keys(parsed.value).length !== 1) {
-    return c.json({ error: "Request body must contain only name" }, 400);
-  }
-  const name = normalizeRegistrationName(parsed.value.name);
-  if (!name) {
-    return c.json({ error: "name must be a non-empty string up to 80 characters" }, 400);
-  }
-  const context = await createRegistrationContext(
-    c.env.DB,
-    c.env.BETTER_AUTH_SECRET,
-    name,
-  );
-  return c.json({ context }, 201);
 });
 
 app.post("/v1/pickups/:code/guest", async (c) => {
@@ -261,18 +228,16 @@ app.post("/v1/pickups/:code/guest", async (c) => {
   if (pickup.status !== "found" && pickup.status !== "pending") {
     return c.json({ error: "Pickup code not found or expired" }, 404);
   }
-  const guest = await issuePickupGuestToken(c.env.BETTER_AUTH_SECRET, code, pickup.expiresAt);
+  const guest = await issuePickupGuestToken(c.env.GUEST_TOKEN_SECRET, code, pickup.expiresAt);
   return c.json({ token: guest.token, expiresAt: guest.expiresAt, pickup }, 201);
 });
 
 app.use("/v1/*", requireSessionOrPickupGuest);
 
-app.get("/v1/me", async (c) => {
-  const session = await createAuth(c.env).api.getSession({
-    headers: c.req.raw.headers,
-  });
-
-  return c.json(session);
+app.get("/v1/me", (c) => {
+  const identity = c.get("auth");
+  if (identity.kind !== "session") return c.json({ error: "Unauthorized" }, 401);
+  return c.json({ user: { id: identity.userId, name: identity.name } });
 });
 
 app.get("/v1/usage", async (c) => {

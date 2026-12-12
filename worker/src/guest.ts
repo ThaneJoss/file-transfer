@@ -50,7 +50,7 @@ export async function verifyPickupGuestToken(secret: string, token: string): Pro
 
 export async function consumeGuestClaimRateLimit(env: Bindings, clientAddress: string) {
   const minuteBucket = Math.floor(Date.now() / 60_000);
-  const clientHash = await sha256Hex(`${env.BETTER_AUTH_SECRET}:${clientAddress || "unknown"}`);
+  const clientHash = await sha256Hex(`${env.GUEST_TOKEN_SECRET}:${clientAddress || "unknown"}`);
   const statements = [
     env.DB.prepare(
       `INSERT INTO guest_claim_rate_limit (minute_bucket, client_hash, attempts)
