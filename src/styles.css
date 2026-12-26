@@ -588,7 +588,7 @@ a {
 
 .strategy-switch {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1343,9 +1343,10 @@ body, .page-fallback { background: var(--color-canvas); }
 
   .strategy-switch__button {
     min-height: 56px;
-    padding-right: 9px;
-    grid-template-columns: 29px minmax(0, 1fr);
-    gap: 7px;
+    justify-items: center;
+    padding: 6px 2px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
   }
 
   .strategy-switch__icon {
@@ -1353,7 +1354,8 @@ body, .page-fallback { background: var(--color-canvas); }
     height: 29px;
   }
 
-  .strategy-switch__check {
+  .strategy-switch__check,
+  .strategy-switch__button small {
     display: none;
   }
 

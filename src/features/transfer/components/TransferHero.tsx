@@ -17,7 +17,7 @@ export function TransferHero() {
           <span className="block">只需要一个取件码</span>
         </h1>
         <p className="home-transfer-subtitle mt-4 max-w-xl text-sm leading-6 text-muted sm:text-[15px]">
-          五条线路实时竞速，自动选择更快路径。无需复杂配置，用 8 位取件码完成连接、传输与完整性校验。
+          双方在线时，可自动选路或五路并发。也可以先离线上传，让对方稍后凭 8 位取件码接收文件。
         </p>
       </div>
 

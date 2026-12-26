@@ -33,7 +33,7 @@ export function DownloadPanel({
           <span className="panel-kicker">01 · Enter pickup code</span>
           <h2 className="mt-1.5 text-xl font-semibold text-ink sm:text-2xl">下载文件</h2>
           <p className="mt-1 text-xs leading-5 text-muted sm:text-sm">
-            输入取件码，自动完成连接、测速与校验。
+            输入取件码即可接收在线或离线文件。
           </p>
         </div>
         <span className="panel-state">
@@ -106,7 +106,7 @@ export function DownloadPanel({
             <p className="mt-1 truncate text-xs text-muted">保存位置：{receiver.savedTo || "浏览器下载"}</p>
             {receiver.winner && (
               <p className="mt-1 text-xs font-normal text-positive">
-                最快线路：{receiver.winner.toUpperCase()}
+                {receiver.transferMode === "legacy" ? "离线文件" : `最快线路：${receiver.winner.toUpperCase()}`}
               </p>
             )}
           </div>

@@ -1,10 +1,11 @@
+import { ApiError } from "../../../lib/api/client";
 import { requestR2Credentials } from "../../r2/services/r2Credentials";
 import type { R2TemporaryCredentials } from "../../r2/services/r2Credentials";
-import { createR2TransferDescriptor, encodeTransferDescriptor } from "../protocol/fileProtocol";
+import { createR2TransferDescriptor, decodeTransferDescriptor, encodeTransferDescriptor } from "../protocol/fileProtocol";
 import type { R2RouteOffer } from "../protocol/fileProtocol";
 import { createSha256Hasher, receiveVerifiedResponse, sha256Blob } from "../protocol/fileStream";
 import type { ReceiveTarget } from "../protocol/fileStream";
-import { createPickup } from "./pickupApi";
+import { cancelPickup, createPickup, getPickup } from "./pickupApi";
 import { reportVerifiedTransferUsage } from "./transferUsage";
 import { throwIfAborted } from "../hooks/useTransferLifecycle";
 import { loadMultipartResume, uploadMultipartR2 } from "./r2Multipart";
@@ -21,6 +22,21 @@ export type R2SenderSession = {
 
 const r2ProbeBytes = 64 * 1024;
 
+async function authorizeUpload(file: File, signal: AbortSignal) {
+  const multipartResume = await loadMultipartResume(file);
+  const credentials = await requestR2Credentials(file.name, signal, {
+    fileSizeBytes: file.size,
+    ...(multipartResume.state ? { objectKey: multipartResume.state.objectKey } : {}),
+  });
+  if (multipartResume.state && credentials.objectKey !== multipartResume.state.objectKey) {
+    throw new Error("R2 续传授权与原文件不匹配。");
+  }
+  const expiresAt = Date.parse(credentials.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("R2 临时授权已过期，请重试。");
+
+  return { credentials, multipartResume, expiresAt };
+}
+
 export async function prepareR2Route({
   file,
   signal,
@@ -31,13 +47,7 @@ export async function prepareR2Route({
   onProgress?: (message: string) => void;
 }): Promise<R2SenderSession> {
   onProgress?.("正在准备 R2 线路...");
-  const multipartResume = await loadMultipartResume(file);
-  const credentials = await requestR2Credentials(file.name, signal, {
-    fileSizeBytes: file.size,
-    ...(multipartResume.state ? { objectKey: multipartResume.state.objectKey } : {}),
-  });
-  const expiresAt = Date.parse(credentials.expiresAt);
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("R2 临时授权已过期，请重试。");
+  const { credentials, multipartResume, expiresAt } = await authorizeUpload(file, signal);
 
   const probe = new Uint8Array(Math.min(r2ProbeBytes, Math.max(1, file.size || 1)));
   crypto.getRandomValues(probe);
@@ -92,7 +102,7 @@ export async function uploadR2File({
   signal,
   onProgress,
 }: {
-  session: R2SenderSession;
+  session: Pick<R2SenderSession, "credentials" | "multipartResume">;
   file: File;
   sha256: string;
   signal: AbortSignal;
@@ -113,7 +123,7 @@ export async function uploadR2File({
   const signed = await signing.signedR2Request({
     credentials: session.credentials,
     method: "PUT",
-    objectKey: session.route.objectKey,
+    objectKey: session.credentials.objectKey,
     payloadHash: sha256,
     contentType: file.type || "application/octet-stream",
     body: file,
@@ -370,54 +380,111 @@ export async function uploadFile({
   onUploadProgress?: (bytes: number, total: number) => void;
   onProtocolReady?: (protocol: string) => void;
 }) {
-  const usageTransferId = crypto.randomUUID();
+  throwIfAborted(signal);
   onPhase?.("hashing");
   const sha256 = await sha256Blob(file, { signal, onProgress: onHashProgress });
 
   onPhase?.("authorizing");
-  const credentials = await requestR2Credentials(file.name, signal);
-  const credentialExpiresAt = Date.parse(credentials.expiresAt);
-  if (!Number.isFinite(credentialExpiresAt) || credentialExpiresAt <= Date.now()) {
-    throw new Error("临时上传授权已过期，请重试。");
-  }
-
-  const signing = await import("../../r2/services/r2Signing");
-  const signed = await signing.signedR2Request({
-    credentials,
-    method: "PUT",
-    objectKey: credentials.objectKey,
-    payloadHash: sha256,
-    contentType: file.type || "application/octet-stream",
-    body: file,
-  });
-
+  const session = await authorizeUpload(file, signal);
+  const { credentials, expiresAt } = session;
+  const { objectKey } = credentials;
   onPhase?.("uploading");
-  await uploadSignedRequest(signed.request, file, signal, onUploadProgress);
-  await reportVerifiedTransferUsage({ service: "r2", bytes: file.size, transferId: usageTransferId });
+  throwIfAborted(signal);
+  await uploadR2File({ session, file, sha256, signal, onProgress: onUploadProgress });
 
-  onPhase?.("publishing");
-  const expiresIn = Math.min(3600, Math.floor((credentialExpiresAt - Date.now()) / 1000));
-  if (expiresIn < 30) {
-    throw new Error("上传完成时临时授权即将过期，请重新上传以生成可用取件码。");
+  // Only roll back completed objects. Interrupted multipart uploads can be resumed.
+  try {
+    throwIfAborted(signal);
+    onPhase?.("publishing");
+    const expiresIn = Math.min(3600, Math.floor((expiresAt - Date.now()) / 1000));
+    if (expiresIn < 30) throw new Error("上传完成时临时授权即将过期，请重新上传。");
+    const signing = await import("../../r2/services/r2Signing");
+    const downloadUrl = await signing.presignedR2Url({ credentials, method: "GET", objectKey, expiresIn });
+    const descriptor = createR2TransferDescriptor({ file, sha256, objectKey, downloadUrl, expiresAt });
+    const protocol = await encodeTransferDescriptor(descriptor);
+    throwIfAborted(signal);
+    onProtocolReady?.(protocol);
+    throwIfAborted(signal);
+    const pickup = await publishPickup(protocol, signal);
+    if (!/^\d{8}$/.test(pickup?.code) || !Number.isSafeInteger(pickup.expiresAt) || pickup.expiresAt <= Date.now()) {
+      throw new Error("取件码响应无效。");
+    }
+    void reportVerifiedTransferUsage({ service: "r2", bytes: file.size, transferId: descriptor.file.id });
+    return { descriptor, protocol, pickup: { ...pickup, expiresAt: Math.min(pickup.expiresAt, expiresAt) } };
+  } catch (error) {
+    // Publishing can itself be cancelled. Never use that aborted signal for cleanup.
+    try {
+      const cleanupSignal = AbortSignal.timeout(15_000);
+      const access = expiresAt - Date.now() > 15_000
+        ? credentials
+        : await authorizeDeletion(file.name, objectKey, cleanupSignal);
+      await removeObject(access, cleanupSignal);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "取件码发布失败，云端文件清理也未确认。", { cause: cleanupError });
+    }
+    throw error;
   }
-  const downloadUrl = await signing.presignedR2Url({
-    credentials,
-    method: "GET",
-    objectKey: credentials.objectKey,
-    expiresIn,
-  });
-  const descriptor = createR2TransferDescriptor({
-    file,
-    sha256,
-    objectKey: credentials.objectKey,
-    downloadUrl,
-    expiresAt: credentialExpiresAt,
-  });
-  const protocol = await encodeTransferDescriptor(descriptor);
-  onProtocolReady?.(protocol);
-  const pickup = await publishPickup(protocol, signal);
+}
 
-  return { descriptor, protocol, pickup };
+async function authorizeDeletion(fileName: string, objectKey: string, signal: AbortSignal) {
+  // The Worker checks the current user's prefix and issues a single-object grant.
+  const credentials = await requestR2Credentials(fileName, signal, { objectKey });
+  if (credentials.objectKey !== objectKey) throw new Error("删除授权与目标文件不匹配。");
+  if (!(Date.parse(credentials.expiresAt) > Date.now())) throw new Error("删除授权已过期，请重试。");
+  return credentials;
+}
+
+async function removeObject(credentials: R2TemporaryCredentials, signal: AbortSignal) {
+  const signing = await import("../../r2/services/r2Signing");
+  const { request } = await signing.signedR2Request({
+    credentials,
+    method: "DELETE",
+    objectKey: credentials.objectKey,
+    payloadHash: await signing.sha256Hex(""),
+  });
+  const response = await fetch(request, { signal, redirect: "error" });
+  if (response.status === 204) return;
+  const body = await response.text();
+  if (response.status === 200 && !body.trim()) return;
+  if (response.status === 404 && /<Code>\s*NoSuchKey\s*<\/Code>/.test(body)) return;
+  throw new Error(`删除云端文件失败：HTTP ${response.status}，请重试。`);
+}
+
+async function revokeUpload(code: string, objectKey: string, signal: AbortSignal) {
+  try {
+    // A short code can be reassigned after expiry. Never cancel a different upload.
+    const pickup = await getPickup(code, signal);
+    if (pickup.status !== "found" || pickup.variant !== "r2" ||
+      (await decodeTransferDescriptor(pickup.offer)).route.objectKey !== objectKey) {
+      throw new Error("取件码与目标文件不匹配，已停止删除。");
+    }
+    throwIfAborted(signal);
+    const result = await cancelPickup(code, signal);
+    if (result?.cancelled !== true) throw new Error("未能确认取件码已撤销。");
+  } catch (error) {
+    // Only these two explicit Worker responses prove the code is already inactive.
+    if (error instanceof ApiError && (
+      (error.status === 404 && error.message === "Pickup code not found or expired") ||
+      (error.status === 410 && error.message === "Pickup transfer was cancelled")
+    )) return;
+    throw error;
+  }
+}
+
+export async function deleteUploadedFile({
+  code, objectKey, fileName, signal,
+}: {
+  code: string;
+  objectKey: string;
+  fileName: string;
+  signal: AbortSignal;
+}) {
+  throwIfAborted(signal);
+  if (!/^\d{8}$/.test(code) || !objectKey || !fileName.trim()) throw new Error("删除文件所需的信息不完整。");
+  const credentials = await authorizeDeletion(fileName, objectKey, signal);
+  await revokeUpload(code, objectKey, signal);
+  throwIfAborted(signal);
+  await removeObject(credentials, signal);
 }
 
 export async function publishPickup(protocol: string, signal?: AbortSignal) {
