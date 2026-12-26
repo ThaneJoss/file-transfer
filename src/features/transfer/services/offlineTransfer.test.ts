@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createR2TransferDescriptor, decodeTransferDescriptor } from "../protocol/fileProtocol";
-import { deleteUploadedFile, uploadFile } from "./r2Transfer";
+import { deleteUnpublishedFile, deleteUploadedFile, uploadFile } from "./r2Transfer";
 
 const code = "12345678";
 const fileName = "离线示例视频.mp4";
@@ -79,8 +79,14 @@ describe("offline uploads", () => {
     expect(usage).toMatchObject({ service: "r2", bytes: video.size });
   });
 
-  it.each(["failed", "aborted"])("removes the object when publication is %s", async (failure) => {
+  it.each([
+    ["failed", 204],
+    ["aborted", 204],
+    ["failed", 503],
+    ["aborted", 503],
+  ] as const)("handles %s publication and cleanup HTTP %s", async (failure, status) => {
     const controller = new AbortController();
+    const onCleanupPending = vi.fn();
     const send = vi.fn(function (this: XMLHttpRequest) {
       Object.defineProperty(this, "status", { value: 200 });
       this.onload?.(new ProgressEvent("load"));
@@ -88,21 +94,49 @@ describe("offline uploads", () => {
     vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(send);
     const api = vi.fn().mockResolvedValueOnce(json(credentials));
     if (failure === "failed") api.mockResolvedValueOnce(json({ error: "Pickup unavailable" }, 503));
-    api.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    api.mockResolvedValueOnce(new Response(null, { status }));
     vi.stubGlobal("fetch", api);
     await expect(uploadFile({
       file,
       signal: controller.signal,
+      onCleanupPending,
       onProtocolReady: () => { if (failure === "aborted") controller.abort(); },
-    })).rejects.toThrow(failure === "failed" ? /Pickup unavailable/ : /abort/i);
+    })).rejects.toThrow(status === 503 ? /云端文件清理也未确认/ : failure === "failed" ? /Pickup unavailable/ : /abort/i);
     expect(send).toHaveBeenCalledWith(file);
     const [request, init] = api.mock.calls.at(-1)!;
     expect(request.method).toBe("DELETE");
     expect(init.signal.aborted).toBe(false);
+    expect(onCleanupPending.mock.calls).toEqual(status === 503 ? [[objectKey]] : []);
   });
 });
 
 describe("offline deletion", () => {
+  it("retries unpublished cleanup with a fresh exact-key grant and no pickup operations", async () => {
+    const api = vi.fn()
+      .mockResolvedValueOnce(json({ ...credentials, sessionToken: "renewed-token" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", api);
+    await deleteUnpublishedFile({ objectKey, fileName, signal });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(api.mock.calls[0][0]).toMatch(/\/v1\/r2\/credentials$/);
+    expect(JSON.parse(api.mock.calls[0][1].body)).toMatchObject({ fileName, objectKey });
+    const request = api.mock.calls[1][0] as Request;
+    expect(request.method).toBe("DELETE");
+    expect(decodeURIComponent(new URL(request.url).pathname)).toBe("/temporary/" + objectKey);
+    expect(request.headers.get("x-amz-security-token")).toBe("renewed-token");
+  });
+
+  it.each([
+    json({ error: "objectKey does not belong to this user" }, 403),
+    json({ ...credentials, objectKey: "users/owner/something-else" }),
+    json({ ...credentials, expiresAt: new Date(0).toISOString() }),
+  ])("rejects unpublished cleanup without a valid exact-key grant (%#)", async (response) => {
+    const api = vi.fn().mockResolvedValueOnce(response);
+    vi.stubGlobal("fetch", api);
+    await expect(deleteUnpublishedFile({ objectKey, fileName, signal })).rejects.toThrow();
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
   it("renews credentials, revokes the matching code and sends a signed, single-object DELETE", async () => {
     const api = vi.fn()
       .mockResolvedValueOnce(json(credentials))

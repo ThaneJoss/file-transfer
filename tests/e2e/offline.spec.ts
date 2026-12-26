@@ -79,3 +79,27 @@ test("a failed DELETE can be retried after revocation without showing a stale li
   await expect(page.getByTestId("offline-history")).toHaveCount(0);
   expect(attempts).toBe(2);
 });
+
+test("keeps an unpublished file manageable if automatic cleanup also failed", async ({ page }) => {
+  await installAppMocks(page);
+  let attempts = 0;
+  await page.route(apiBaseUrl + "/v1/pickups", (route) =>
+    route.fulfill({ status: 503, json: { error: "Unavailable" } }),
+  );
+  await page.route(r2Origin + "/**", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    return route.fulfill({ status: ++attempts === 1 ? 503 : 204 });
+  });
+  await page.goto("/");
+  await page.getByTestId("transfer-speed-offline").click();
+  await selectFile(page, "待清理.txt");
+  await page.getByRole("button", { name: "开始上传" }).click();
+  await expect(page.getByTestId("offline-history")).toContainText("待清理.txt");
+  await expect(page.getByTestId("pickup-code")).toHaveCount(0);
+  await page.reload();
+  await page.getByTestId("transfer-speed-offline").click();
+  await expect(page.getByTestId("offline-history")).toContainText("云端文件待清理");
+  await page.getByRole("button", { name: "重试删除" }).click();
+  await expect(page.getByTestId("offline-history")).toHaveCount(0);
+  expect(attempts).toBe(2);
+});

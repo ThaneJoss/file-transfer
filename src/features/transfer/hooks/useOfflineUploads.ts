@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { deleteUploadedFile, uploadFile } from "../services/r2Transfer";
+import { deleteUnpublishedFile, deleteUploadedFile, uploadFile } from "../services/r2Transfer";
 import type { UploadPhase } from "../services/r2Transfer";
 import { useTransferLifecycle } from "./useTransferLifecycle";
 
@@ -11,6 +11,7 @@ export type OfflineRecord = {
   expiresAt: number;
   createdAt: number;
   deletionRequested?: boolean;
+  unpublished?: boolean;
 };
 
 const retention = 24 * 60 * 60 * 1000;
@@ -21,58 +22,85 @@ const phaseLabels: Record<UploadPhase, string> = {
   publishing: "上传完成，正在生成取件码...",
 };
 
-function readRecords(key: string): OfflineRecord[] | null {
+function readRecords(prefix: string, changedKey?: string): OfflineRecord[] | null {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((record) =>
-      record && typeof record.fileName === "string" && record.fileName.length > 0 &&
-      typeof record.objectKey === "string" && record.objectKey.length > 0 &&
-      typeof record.code === "string" && /^\d{8}$/.test(record.code) &&
-      Number.isSafeInteger(record.expiresAt) && Number.isSafeInteger(record.createdAt) &&
-      record.createdAt <= Date.now(),
-    ).map(({ fileName, objectKey, code, expiresAt, createdAt, deletionRequested }) => ({
-      fileName, objectKey, code, expiresAt, createdAt,
-      ...(deletionRequested === true ? { deletionRequested: true } : {}),
-    }));
+    const records: OfflineRecord[] = [];
+    const keys = changedKey
+      ? [changedKey]
+      : Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index));
+    for (const key of keys) {
+      if (!key?.startsWith(prefix)) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const { fileName, objectKey, code, expiresAt, createdAt, deletionRequested, unpublished } = JSON.parse(raw);
+        if (typeof fileName !== "string" || !fileName ||
+          typeof objectKey !== "string" || !objectKey || key !== prefix + encodeURIComponent(objectKey) ||
+          !Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(createdAt) || createdAt > Date.now()) continue;
+        if (unpublished === true) {
+          if (code !== "" || deletionRequested !== true) continue;
+        } else if (typeof code !== "string" || !/^\d{8}$/.test(code)) continue;
+        records.push({
+          fileName, objectKey, code, expiresAt, createdAt,
+          ...(deletionRequested === true ? { deletionRequested: true } : {}),
+          ...(unpublished === true ? { unpublished: true } : {}),
+        });
+      } catch {
+        // An invalid entry must not hide other uploads.
+      }
+    }
+    return records.sort((a, b) => b.createdAt - a.createdAt);
   } catch {
     return null;
   }
 }
 
 function useOfflineRecords(storageKey: string) {
-  const [snapshot, setSnapshot] = useState(() => readRecords(storageKey));
+  const prefix = storageKey + ":";
+  const [snapshot, setSnapshot] = useState(() => readRecords(prefix));
   const [storageWarning, setStorageWarning] = useState(snapshot === null);
   const latest = useRef(snapshot ?? []);
 
   useEffect(() => {
     const refresh = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== storageKey) return;
-      const next = readRecords(storageKey);
-      if (!next) {
+      const key = event.key;
+      if (key !== null && !key.startsWith(prefix)) return;
+      // Read the latest value, even when multiple storage events are queued.
+      const updates = readRecords(prefix, key ?? undefined);
+      if (!updates) {
         setStorageWarning(true);
         return;
       }
+      const next = key === null ? updates : [
+        ...updates,
+        ...latest.current.filter((item) => prefix + encodeURIComponent(item.objectKey) !== key),
+      ].sort((a, b) => b.createdAt - a.createdAt);
       latest.current = next;
       setSnapshot(next);
     };
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
-  }, [storageKey]);
+  }, [prefix]);
 
-  // An upload or deletion can outlive changes made by another tab.
   const save = useCallback((change: (items: OfflineRecord[]) => OfflineRecord[]) => {
+    // Only persist changed entries. A stale tab must never overwrite another
+    // tab's uploads or recreate files that were removed there.
+    const previous = new Map(latest.current.map((item) => [item.objectKey, item]));
     const next = change(latest.current).filter((item) => item.createdAt > Date.now() - retention);
     latest.current = next;
     setSnapshot(next);
     try {
-      if (next.length) localStorage.setItem(storageKey, JSON.stringify(next));
-      else localStorage.removeItem(storageKey);
-      setStorageWarning(false);
+      for (const item of next) {
+        if (previous.get(item.objectKey) !== item) {
+          localStorage.setItem(prefix + encodeURIComponent(item.objectKey), JSON.stringify(item));
+        }
+        previous.delete(item.objectKey);
+      }
+      for (const objectKey of previous.keys()) localStorage.removeItem(prefix + encodeURIComponent(objectKey));
     } catch {
       setStorageWarning(true);
     }
-  }, [storageKey]);
+  }, [prefix]);
 
   useEffect(() => {
     if (!snapshot?.length) return;
@@ -87,7 +115,7 @@ function useOfflineRecords(storageKey: string) {
 
 export function useOfflineUploads(userId: string) {
   // UploadPanel is keyed by the signed-in user, including when switching accounts directly.
-  const storageKey = `file-transfer:offline:${userId}`;
+  const storageKey = `file-transfer:offline:${encodeURIComponent(userId)}`;
   const { records, save, storageWarning } = useOfflineRecords(storageKey);
   const [file, setSelectedFile] = useState<File | null>(null);
   const [currentKey, setCurrentKey] = useState("");
@@ -120,6 +148,14 @@ export function useOfflineUploads(userId: string) {
       const { descriptor, pickup } = await uploadFile({
         file,
         signal: operation.signal,
+        // Persist even if the sender has cancelled while publication was in flight.
+        onCleanupPending: (objectKey) => {
+          const record: OfflineRecord = {
+            objectKey, fileName: file.name, createdAt: Date.now(), expiresAt: 0,
+            code: "", deletionRequested: true, unpublished: true,
+          };
+          save((items) => [record, ...items.filter((item) => item.objectKey !== objectKey)]);
+        },
         onPhase: (phase) => {
           if (upload.isCurrent(operation)) setStatus(phaseLabels[phase]);
         },
@@ -171,11 +207,15 @@ export function useOfflineUploads(userId: string) {
     save((items) => items.map((item) => item.objectKey === record.objectKey ? { ...item, deletionRequested: true } : item));
     try {
       const { code, objectKey, fileName } = record;
-      await deleteUploadedFile({ code, objectKey, fileName, signal: operation.signal });
+      if (record.unpublished) {
+        await deleteUnpublishedFile({ objectKey, fileName, signal: operation.signal });
+      } else {
+        await deleteUploadedFile({ code, objectKey, fileName, signal: operation.signal });
+      }
       if (!deletion.isCurrent(operation)) return;
       save((items) => items.filter((item) => item.objectKey !== objectKey));
       if (currentKey === objectKey) setFile(null);
-      setStatus("离线文件已删除，取件码和分享链接已失效。");
+      setStatus(record.unpublished ? "已清理未发布的云端文件。" : "离线文件已删除，取件码和分享链接已失效。");
     } finally {
       if (deletion.isCurrent(operation)) {
         deletion.finish(operation);

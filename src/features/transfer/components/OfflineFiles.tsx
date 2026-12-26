@@ -97,7 +97,7 @@ function OfflineFile({
       </strong>
       {record.deletionRequested || expired ? (
         <p role="status" className="text-xs text-muted">
-          {deleting ? "正在删除离线文件..." : record.deletionRequested ? "删除未完成，请重试。" : "取件码已过期，仍可删除文件。"}
+          {deleting ? "正在删除离线文件..." : record.unpublished ? "取件码未发布，云端文件待清理。" : record.deletionRequested ? "删除未完成，请重试。" : "取件码已过期，仍可删除文件。"}
         </p>
       ) : (
         <div className={featured ? "pickup-ticket__code" : "flex flex-wrap items-center gap-2 text-sm"}>

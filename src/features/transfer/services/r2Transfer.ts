@@ -372,6 +372,7 @@ export async function uploadFile({
   onHashProgress,
   onUploadProgress,
   onProtocolReady,
+  onCleanupPending,
 }: {
   file: File;
   signal: AbortSignal;
@@ -379,6 +380,7 @@ export async function uploadFile({
   onHashProgress?: (bytes: number, total: number) => void;
   onUploadProgress?: (bytes: number, total: number) => void;
   onProtocolReady?: (protocol: string) => void;
+  onCleanupPending?: (objectKey: string) => void;
 }) {
   throwIfAborted(signal);
   onPhase?.("hashing");
@@ -420,6 +422,9 @@ export async function uploadFile({
         : await authorizeDeletion(file.name, objectKey, cleanupSignal);
       await removeObject(access, cleanupSignal);
     } catch (cleanupError) {
+      // The upload signal may be aborted. Give the owner a retry handle only,
+      // never the signed download URL, protocol, or temporary credentials.
+      onCleanupPending?.(objectKey);
       throw new AggregateError([error, cleanupError], "取件码发布失败，云端文件清理也未确认。", { cause: cleanupError });
     }
     throw error;
@@ -427,6 +432,8 @@ export async function uploadFile({
 }
 
 async function authorizeDeletion(fileName: string, objectKey: string, signal: AbortSignal) {
+  throwIfAborted(signal);
+  if (!fileName.trim() || !objectKey.trim()) throw new Error("删除文件所需的信息不完整。");
   // The Worker checks the current user's prefix and issues a single-object grant.
   const credentials = await requestR2Credentials(fileName, signal, { objectKey });
   if (credentials.objectKey !== objectKey) throw new Error("删除授权与目标文件不匹配。");
@@ -471,16 +478,22 @@ async function revokeUpload(code: string, objectKey: string, signal: AbortSignal
   }
 }
 
-export async function deleteUploadedFile({
-  code, objectKey, fileName, signal,
-}: {
-  code: string;
+type DeletionTarget = {
   objectKey: string;
   fileName: string;
   signal: AbortSignal;
-}) {
+};
+
+export async function deleteUnpublishedFile({ fileName, objectKey, signal }: DeletionTarget) {
+  const credentials = await authorizeDeletion(fileName, objectKey, signal);
   throwIfAborted(signal);
-  if (!/^\d{8}$/.test(code) || !objectKey || !fileName.trim()) throw new Error("删除文件所需的信息不完整。");
+  await removeObject(credentials, signal);
+}
+
+export async function deleteUploadedFile({
+  code, objectKey, fileName, signal,
+}: DeletionTarget & { code: string }) {
+  if (!/^\d{8}$/.test(code)) throw new Error("删除文件所需的信息不完整。");
   const credentials = await authorizeDeletion(fileName, objectKey, signal);
   await revokeUpload(code, objectKey, signal);
   throwIfAborted(signal);
