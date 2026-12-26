@@ -1,8 +1,18 @@
 # 文件中转站
 
-一个面向普通用户的临时文件发送与接收页面。发送方登录后选择文件并获得 8 位取件码和分享链接；接收方无需注册，打开链接即可让浏览器在 Direct、STUN、TURN、SFU 和 R2 中选择可用线路，完成后校验文件大小与 SHA-256。
+发送方登录后，可以在线传输或离线上传临时文件。接收方无需注册，凭 8 位取件码或分享链接接收。下载完成后，浏览器核对文件大小和 SHA-256。
 
-## 当前流程
+## 离线上传和删除
+
+1. 登录后在「上传文件」中选「离线上传」，选择文件并点「开始上传」。文件直接上传至 R2，不需要接收方同时在线。请等到出现取件码再关闭页面。
+2. 上传成功后才会发布取件码，沿用 `file-transfer-v2` 协议。取件码与下载授权中较早的到期时间显示在页面上，最长一小时，上传耗时会缩短剩余时间。知道有效取件码的人均可下载，请注意分享范围。
+3. 上传完成后，点「删除文件」并确认。刷新后也可以用同一账号、同一浏览器进入「离线上传」，在「本机离线文件」中管理最近 24 小时的离线上传。这个列表不包含在线传输，清除浏览器数据会丢失记录。列表保留时间与云端对象生命周期相互独立。
+4. 确认删除时，Worker 校验对象归属，签发仅限单个对象的临时凭据。浏览器核对取件码对应的对象并撤销取件码，再用签名 DELETE 删除 R2 文件。若删除失败，请点「重试删除」。仅撤销取件码时，已取得的预签名 URL 可能仍有效，直至文件删除或授权到期。已经下载的副本无法撤回。
+5. 如果文件已上传，但取件码发布和自动清理都失败了，可以在「本机离线文件」中找到待清理记录，恢复联网后重试删除。
+
+浏览器按账号将文件名、对象键、取件码、时间及删除状态记录在本机，不保存预签名 URL 和 R2 凭据。使用共享设备时请留意本机数据。未手动删除的文件仍按存储桶生命周期规则清理。
+
+## 在线传输流程
 
 1. 发送方前往 [ThaneJoss 统一登录](https://login.thanejoss.com) 使用通行密钥登录，选择文件以及智能或极速模式。
 2. 页面先在 Pickup Durable Object 中预留 8 位取件码并立即显示，文件哈希与五条线路在后台并行准备。
@@ -12,7 +22,7 @@
 6. 智能模式根据连接时间和实测吞吐估算完成时间，逐条回退；极速模式让所有可用实时线路发送相同的有序分块，同时启动 R2 上传，接收端按 sequence 去重。
 7. 只有大小和明文 SHA-256 都通过校验的结果会成为胜者。页面显示每条线路状态及一个不包含文件名、取件码或信令内容的故障编号。
 
-旧 `file-transfer-v2` R2 取件码仍可接收。
+已有的 `file-transfer-v2` R2 取件码仍可接收。
 
 ## 统一账户
 
@@ -47,7 +57,8 @@
 - `src/features/transfer/services/multipathCoordinator.ts`：共享超时、取消、路由排名和协调约束。
 - `src/features/transfer/services/channelTransfer.ts`：实时分块、背压、确认和接收完整性。
 - `src/features/transfer/services/r2Multipart.ts`：R2 multipart 上传与本地断点恢复。
-- `src/features/transfer/services/r2Transfer.ts`：R2 测速、延迟正文上传和流式下载。
+- `src/features/transfer/services/r2Transfer.ts`：R2 测速、在线与离线上传、主动删除和流式下载。
+- `src/features/transfer/hooks/useOfflineUploads.ts` 与 `components/OfflineFiles.tsx`：离线上传进度、账号隔离的本机记录和删除确认。
 - `src/features/transfer/services/transferDiagnostics.ts`：隐私安全的能力、线路状态和稳定错误码。
 - `src/features/transfer/hooks/useFileSender.ts` / `useFileReceiver.ts`：页面状态与操作生命周期。
 

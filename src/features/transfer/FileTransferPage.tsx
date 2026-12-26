@@ -58,7 +58,7 @@ export function FileTransferPage() {
             ? <TransferLoading />
             : mode === "upload"
               ? session?.user
-                ? <UploadPanel sender={sender} />
+                ? <UploadPanel key={session.user.id} userId={session.user.id} sender={sender} />
                 : <UploadLoginRequired sessionError={sessionError} />
               : <DownloadPanel receiver={receiver} guest={!session?.user} />}
         </div>

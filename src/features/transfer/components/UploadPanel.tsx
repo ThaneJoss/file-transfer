@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  CloudUpload,
   Copy,
   FileCheck2,
   Gauge,
@@ -21,6 +22,9 @@ import { loginUrl } from "../../../lib/auth/client";
 import { copyText } from "../../../lib/browser/clipboard";
 import { formatBytes } from "../../../lib/files/format";
 import type { FileSenderController } from "../hooks/useFileSender";
+import { useOfflineUploads } from "../hooks/useOfflineUploads";
+import type { TransferMode } from "../protocol/fileProtocol";
+import { OfflineFiles } from "./OfflineFiles";
 import { InlineStatus, ProgressCard, RouteDiagnostics } from "./TransferFeedback";
 
 export function UploadLoginRequired({ sessionError }: { sessionError: string }) {
@@ -56,10 +60,25 @@ export function UploadLoginRequired({ sessionError }: { sessionError: string }) 
   );
 }
 
-export function UploadPanel({ sender }: { sender: FileSenderController }) {
+export function UploadPanel({ sender: live, userId }: { sender: FileSenderController; userId: string }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const [dragActive, setDragActive] = useState(false);
+  const [offlineSelected, setOfflineSelected] = useState(false);
+  const offline = useOfflineUploads(userId);
+  const sender = offlineSelected ? offline : live;
+  const hasPickup = offlineSelected ? Boolean(offline.current) : Boolean(live.pickupCode);
+  const locked = sender.busy || Boolean(offline.deleting);
+  const selectMode = (mode: TransferMode | "offline") => {
+    const nextOffline = mode === "offline";
+    if (nextOffline !== offlineSelected) {
+      const next = nextOffline ? offline : live;
+      next.setFile(sender.file);
+      sender.reset();
+      setOfflineSelected(nextOffline);
+    }
+    if (mode !== "offline") live.setMode(mode);
+  };
 
   const chooseFile = (file: File | null) => {
     setCopyStatus("");
@@ -78,7 +97,7 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
   };
   const copyPickupCode = async () => {
     try {
-      await copyText(sender.pickupCode);
+      await copyText(live.pickupCode);
       setCopyStatus("取件码已复制。");
     } catch (error) {
       setCopyStatus(error instanceof Error ? error.message : "复制失败。");
@@ -86,7 +105,7 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
   };
   const copyShareLink = async () => {
     try {
-      await copyText(sender.shareUrl);
+      await copyText(live.shareUrl);
       setCopyStatus("分享链接已复制。接收方无需登录。");
     } catch (error) {
       setCopyStatus(error instanceof Error ? error.message : "复制失败。");
@@ -100,47 +119,56 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
           <span className="panel-kicker">01 · Prepare transfer</span>
           <h2 className="mt-1.5 text-xl font-semibold text-ink sm:text-2xl">上传文件</h2>
           <p className="mt-1 text-xs leading-5 text-muted sm:text-sm">
-            接收方加入前，不会发送文件正文。
+            {offlineSelected ? "文件直接上传到云端，接收方无需同时在线。" : "接收方加入前，不会发送文件正文。"}
           </p>
         </div>
         <span className="panel-state">
           <span />
-          {sender.busy ? "链路处理中" : "发送端就绪"}
+          {sender.busy ? (offlineSelected ? "上传中" : "链路处理中") : "发送端就绪"}
         </span>
       </header>
 
-      {!sender.pickupCode && (
-        <div className="home-upload-mode strategy-switch" aria-label="传输策略">
+      {!hasPickup && (
+        <div className="home-upload-mode strategy-switch" role="group" aria-label="传输策略">
           <StrategyButton
-            active={sender.mode === "auto"}
+            active={!offlineSelected && live.mode === "auto"}
             description="测速后择优传输"
-            disabled={sender.busy}
+            disabled={locked}
             icon={Gauge}
             label="智能模式"
-            onClick={() => sender.setMode("auto")}
+            onClick={() => selectMode("auto")}
             testId="transfer-speed-auto"
           />
           <StrategyButton
-            active={sender.mode === "turbo"}
+            active={!offlineSelected && live.mode === "turbo"}
             description="五路并发，速度优先"
-            disabled={sender.busy}
+            disabled={locked}
             icon={Rocket}
             label="极速模式"
-            onClick={() => sender.setMode("turbo")}
+            onClick={() => selectMode("turbo")}
             testId="transfer-speed-turbo"
             tone="turbo"
+          />
+          <StrategyButton
+            active={offlineSelected}
+            description="对方可稍后取件"
+            disabled={locked}
+            icon={CloudUpload}
+            label="离线上传"
+            onClick={() => selectMode("offline")}
+            testId="transfer-speed-offline"
           />
         </div>
       )}
 
-      {sender.mode === "turbo" && !sender.pickupCode && (
+      {!offlineSelected && live.mode === "turbo" && !hasPickup && (
         <p className="warning-callout">
           <Zap aria-hidden="true" size={15} />
           极速模式同时使用五条线路，会消耗更多网络流量。
         </p>
       )}
 
-      {!sender.pickupCode && (
+      {!hasPickup && (
         <div
           className="home-upload-dropzone upload-dropzone"
           data-active={dragActive || undefined}
@@ -192,17 +220,17 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
         </div>
       )}
 
-      {((sender.busy && sender.phase !== "waiting") || sender.progress > 0) && (
+      {(offlineSelected ? offline.busy : (live.busy && live.phase !== "waiting") || live.progress > 0) && (
         <ProgressCard
-          label={sender.phase === "transferring" ? "传输进度" : "准备进度"}
+          label={offlineSelected ? "上传进度" : live.phase === "transferring" ? "传输进度" : "准备进度"}
           progress={sender.progress}
           testId="upload-progress"
         />
       )}
 
-      {sender.pickupCode && (
+      {!offlineSelected && live.pickupCode && (
         <PickupCodeCard
-          sender={sender}
+          sender={live}
           copyStatus={copyStatus}
           copyPickupCode={copyPickupCode}
           copyShareLink={copyShareLink}
@@ -210,11 +238,11 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
         />
       )}
 
-      <div className="transfer-actions">
-        {!sender.pickupCode && (
-          <PrimaryButton onClick={() => void sender.start()} disabled={!sender.file || sender.busy}>
+      {(!hasPickup || sender.busy) && <div className="transfer-actions">
+        {!hasPickup && (
+          <PrimaryButton onClick={() => void sender.start()} disabled={!sender.file || locked}>
             <FileCheck2 aria-hidden="true" size={16} />
-            {sender.busy ? "正在准备..." : "生成取件码"}
+            {offlineSelected ? (sender.busy ? "上传中..." : "开始上传") : (sender.busy ? "正在准备..." : "生成取件码")}
           </PrimaryButton>
         )}
         {sender.busy && (
@@ -223,16 +251,17 @@ export function UploadPanel({ sender }: { sender: FileSenderController }) {
             取消
           </SecondaryButton>
         )}
-        {!sender.busy && sender.file && !sender.pickupCode && (
+        {!sender.busy && sender.file && !hasPickup && (
           <SecondaryButton onClick={reset}>
             <RefreshCw aria-hidden="true" size={16} />
             重置
           </SecondaryButton>
         )}
-      </div>
+      </div>}
 
-      <RouteDiagnostics routes={sender.routes} supportId={sender.supportId} />
-      <InlineStatus status={sender.status} error={sender.error} />
+      {!offlineSelected && <RouteDiagnostics routes={live.routes} supportId={live.supportId} />}
+      {(sender.status || sender.error) && <InlineStatus status={sender.status} error={sender.error} />}
+      {offlineSelected && <OfflineFiles uploads={offline} reset={reset} />}
     </Panel>
   );
 }

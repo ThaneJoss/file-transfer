@@ -86,7 +86,7 @@ export async function runMultipathReceiver({
     assertTargetCapacity(target, descriptor.file.size);
     callbacks.onFile?.(descriptor.file, "legacy");
     setRoute("r2", "transferring");
-    callbacks.onStatus?.("正在下载旧版 R2 文件并校验完整性...");
+    callbacks.onStatus?.("正在下载离线文件并校验完整性...");
     const result = await downloadLegacyR2({ descriptor, target, signal, onProgress: callbacks.onProgress });
     setRoute("r2", "complete");
     return { file: descriptor.file, mode: "legacy" as const, winner: { route: "r2" as const, bytes: result.bytes, sha256: result.sha256 }, result };

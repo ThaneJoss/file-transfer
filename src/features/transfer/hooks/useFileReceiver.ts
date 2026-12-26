@@ -73,9 +73,11 @@ export function useFileReceiver({
       setPreparedPickup(pickup);
       setDescriptor(file);
       setTransferMode(mode);
-      setStatus(mode === "turbo"
-        ? `将接收 ${file.name}，点击开始后会并发使用五条可用线路。`
-        : `将接收 ${file.name}，点击开始后自动选择最快线路。`);
+      setStatus(mode === "legacy"
+        ? `将接收离线文件 ${file.name}，发送方无需在线。`
+        : mode === "turbo"
+          ? `将接收 ${file.name}，点击开始后会并发使用五条可用线路。`
+          : `将接收 ${file.name}，点击开始后自动选择最快线路。`);
     }).catch((caught) => {
       if (isAbortError(caught)) return;
       setPreparedPickup(null);
@@ -133,7 +135,7 @@ export function useFileReceiver({
     diagnosticRef.current = diagnostic;
     setSupportId(diagnostic.id);
     setPhase("connecting");
-    setStatus("正在读取取件码并连接发送端...");
+    setStatus(transferMode === "legacy" ? "正在准备下载离线文件..." : "正在读取取件码并连接发送端...");
     setError("");
     setDescriptor(null);
     setTransferMode(null);
